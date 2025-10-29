@@ -1,11 +1,12 @@
-﻿namespace Bloxstrap.Models.Persistable
+using System.Collections.Generic;
+
+namespace Voidstrap.Models.Persistable;
+
+public class RobloxState
 {
-    public class RobloxState
-    {
-        public AppState Player { get; set; } = new();
+	public AppState Player { get; set; } = new AppState();
 
-        public AppState Studio { get; set; } = new();
+	public AppState Studio { get; set; } = new AppState();
 
-        public List<string> ModManifest { get; set; } = new();
-    }
+	public List<string> ModManifest { get; set; } = new List<string>();
 }

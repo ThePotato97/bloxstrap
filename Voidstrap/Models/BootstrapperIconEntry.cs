@@ -1,10 +1,12 @@
-﻿using System.Windows.Media;
+using System.Windows.Media;
+using Voidstrap.Enums;
+using Voidstrap.Extensions;
 
-namespace Bloxstrap.Models
+namespace Voidstrap.Models;
+
+public class BootstrapperIconEntry
 {
-    public class BootstrapperIconEntry
-    {
-        public BootstrapperIcon IconType { get; set; }
-        public ImageSource ImageSource => IconType.GetIcon().GetImageSource();
-    }
+	public BootstrapperIcon IconType { get; set; }
+
+	public ImageSource ImageSource => IconType.GetIcon().GetImageSource();
 }

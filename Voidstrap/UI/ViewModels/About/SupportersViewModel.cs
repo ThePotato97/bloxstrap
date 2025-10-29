@@ -1,68 +1,61 @@
-﻿using System.Windows;
+using System;
+using System.Windows;
+using Voidstrap.Enums;
+using Voidstrap.Models.APIs.Config;
+using Voidstrap.Utility;
 
-namespace Bloxstrap.UI.ViewModels.About
+namespace Voidstrap.UI.ViewModels.About;
+
+public class SupportersViewModel : NotifyPropertyChangedViewModel
 {
-    public class SupportersViewModel : NotifyPropertyChangedViewModel
-    {
-        public SupporterData? SupporterData { get; private set; }
-        
-        public GenericTriState LoadedState { get; set; } = GenericTriState.Unknown;
+	public SizeChangedEventHandler? WindowResizeEvent;
 
-        public string LoadError { get; set; } = "";
+	public SupporterData? SupporterData { get; private set; }
 
-        public int Columns { get; set; } = 3;
+	public GenericTriState LoadedState { get; set; } = GenericTriState.Unknown;
 
-        public SizeChangedEventHandler? WindowResizeEvent;
+	public string LoadError { get; set; } = "";
 
-        public SupportersViewModel()
-        {
-            WindowResizeEvent += OnWindowResize;
+	public int Columns { get; set; } = 3;
 
-            // this will cause momentary freezes only when ran under the debugger
-            LoadSupporterData();
-        }
+	public SupportersViewModel()
+	{
+		WindowResizeEvent = (SizeChangedEventHandler)Delegate.Combine(WindowResizeEvent, new SizeChangedEventHandler(OnWindowResize));
+		LoadSupporterData();
+	}
 
-        private void OnWindowResize(object sender, SizeChangedEventArgs e)
-        {
-            if (!e.WidthChanged)
-                return;
+	private void OnWindowResize(object sender, SizeChangedEventArgs e)
+	{
+		if (e.WidthChanged)
+		{
+			int num = (int)Math.Floor(e.NewSize.Width / 200.0);
+			if (Columns != num)
+			{
+				Columns = num;
+				OnPropertyChanged("Columns");
+			}
+		}
+	}
 
-            int newCols = (int)Math.Floor(e.NewSize.Width / 200);
-
-            if (Columns == newCols)
-                return;
-             
-            Columns = newCols;
-            OnPropertyChanged(nameof(Columns));
-        }
-
-        public async void LoadSupporterData()
-        {
-            const string LOG_IDENT = "AboutViewModel::LoadSupporterData";
-
-            try
-            {
-                SupporterData = await Http.GetJson<SupporterData>("https://raw.githubusercontent.com/bloxstraplabs/config/main/supporters.json");
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Could not load supporter data");
-                App.Logger.WriteException(LOG_IDENT, ex);
-
-                LoadedState = GenericTriState.Failed;
-                LoadError = ex.Message;
-
-                OnPropertyChanged(nameof(LoadError));
-            }
-
-            if (SupporterData is not null)
-            {
-                LoadedState = GenericTriState.Successful;
-                
-                OnPropertyChanged(nameof(SupporterData));
-            }
-
-            OnPropertyChanged(nameof(LoadedState));
-        }
-    }
+	public async void LoadSupporterData()
+	{
+		try
+		{
+			SupporterData = await Http.GetJson<SupporterData>("https://raw.githubusercontent.com/voidstrap/Voidstrap/main/supportersdata7.json");
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("AboutViewModel::LoadSupporterData", "Could not load supporter data");
+			App.Logger.WriteException("AboutViewModel::LoadSupporterData", ex);
+			LoadedState = GenericTriState.Failed;
+			LoadError = ex.Message;
+			OnPropertyChanged("LoadError");
+		}
+		if (SupporterData != null)
+		{
+			LoadedState = GenericTriState.Successful;
+			OnPropertyChanged("SupporterData");
+		}
+		OnPropertyChanged("LoadedState");
+	}
 }

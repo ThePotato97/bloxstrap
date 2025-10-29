@@ -1,24 +1,22 @@
-﻿using System.Windows.Input;
+using System;
+using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
+using Voidstrap.Resources;
 
-using Bloxstrap.Resources;
+namespace Voidstrap.UI.ViewModels.Dialogs;
 
-namespace Bloxstrap.UI.ViewModels.Dialogs
+public class UninstallerViewModel
 {
-    public class UninstallerViewModel
-    {
-        public string Text => String.Format(
-            Strings.Uninstaller_Text,
-            null,
-            Paths.Base
-        );
+	public string Text => string.Format(Strings.Uninstaller_Text, "https://github.com/BloxstrapLabs/Bloxstrap/wiki/Roblox-crashes-or-does-not-launch", Paths.Base);
 
-        public bool KeepData { get; set; } = true;
+	public bool KeepData { get; set; } = true;
 
-        public ICommand ConfirmUninstallCommand => new RelayCommand(ConfirmUninstall);
+	public ICommand ConfirmUninstallCommand => new RelayCommand(ConfirmUninstall);
 
-        public event EventHandler? ConfirmUninstallRequest;
+	public event EventHandler? ConfirmUninstallRequest;
 
-        private void ConfirmUninstall() => ConfirmUninstallRequest?.Invoke(this, new EventArgs());
-    }
+	private void ConfirmUninstall()
+	{
+		this.ConfirmUninstallRequest?.Invoke(this, new EventArgs());
+	}
 }

@@ -1,40 +1,37 @@
-﻿using System.Security.Cryptography;
-using System.Windows.Markup;
+using System.IO;
+using System.Linq;
 
-namespace Bloxstrap.Models.Entities
+namespace Voidstrap.Models.Entities;
+
+public class ModPresetFileData
 {
-    public class ModPresetFileData
-    {
-        public string FilePath { get; private set; }
+	public string FilePath { get; private set; }
 
-        public string FullFilePath => Path.Combine(Paths.Modifications, FilePath);
+	public string FullFilePath => Path.Combine(Paths.Mods, FilePath);
 
-        public FileStream FileStream => File.OpenRead(FullFilePath);
+	public FileStream FileStream => File.OpenRead(FullFilePath);
 
-        public string ResourceIdentifier { get; private set; }
+	public string ResourceIdentifier { get; private set; }
 
-        public Stream ResourceStream => Resource.GetStream(ResourceIdentifier);
+	public Stream ResourceStream => Resource.GetStream(ResourceIdentifier);
 
-        public byte[] ResourceHash { get; private set; }
+	public byte[] ResourceHash { get; private set; }
 
-        public ModPresetFileData(string contentPath, string resource)
-        {
-            FilePath = contentPath;
-            ResourceIdentifier = resource;
+	public ModPresetFileData(string contentPath, string resource)
+	{
+		FilePath = contentPath;
+		ResourceIdentifier = resource;
+		using Stream inputStream = ResourceStream;
+		ResourceHash = App.MD5Provider.ComputeHash(inputStream);
+	}
 
-            using var stream = ResourceStream;
-            ResourceHash = App.MD5Provider.ComputeHash(stream);
-        }
-
-        public bool HashMatches()
-        {
-            if (!File.Exists(FullFilePath))
-                return false;
-
-            using var fileStream = FileStream;
-            var fileHash = App.MD5Provider.ComputeHash(fileStream);
-
-            return fileHash.SequenceEqual(ResourceHash);
-        }
-    }
+	public bool HashMatches()
+	{
+		if (!File.Exists(FullFilePath))
+		{
+			return false;
+		}
+		using FileStream inputStream = FileStream;
+		return App.MD5Provider.ComputeHash(inputStream).SequenceEqual(ResourceHash);
+	}
 }

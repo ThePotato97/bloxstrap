@@ -1,145 +1,145 @@
-﻿namespace Bloxstrap
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using Voidstrap.Resources;
+using Voidstrap.UI;
+
+namespace Voidstrap;
+
+public class Logger : IDisposable
 {
-    // https://stackoverflow.com/a/53873141/11852173
+	private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(1, 1);
 
-    public class Logger
-    {
-        private readonly SemaphoreSlim _semaphore = new(1, 1);
-        private FileStream? _filestream;
+	private FileStream? _fileStream;
 
-        public readonly List<string> History = new();
-        public bool Initialized = false;
-        public bool NoWriteMode = false;
-        public string? FileLocation;
+	private const int MaxHistoryEntries = 150;
 
-        public string AsDocument => String.Join('\n', History);
+	public List<string> History { get; } = new List<string>();
 
-        public void Initialize(bool useTempDir = false)
-        {
-            const string LOG_IDENT = "Logger::Initialize";
+	public bool Initialized { get; private set; }
 
-            string directory = useTempDir ? Path.Combine(Paths.TempLogs) : Path.Combine(Paths.Base, "Logs");
-            string timestamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'");
-            string filename = $"{App.ProjectName}_{timestamp}.log";
-            string location = Path.Combine(directory, filename);
+	public bool NoWriteMode { get; private set; }
 
-            WriteLine(LOG_IDENT, $"Initializing at {location}");
+	public string? FileLocation { get; private set; }
 
-            if (Initialized)
-            {
-                WriteLine(LOG_IDENT, "Failed to initialize because logger is already initialized");
-                return;
-            }
+	public string AsDocument => string.Join('\n', History);
 
-            Directory.CreateDirectory(directory);
+	public void Initialize(bool useTempDir = false)
+	{
+		if (Initialized)
+		{
+			WriteLine("Logger::Initialize", "Logger is already initialized");
+			return;
+		}
+		string text = (useTempDir ? Path.Combine(Paths.TempLogs) : Path.Combine(Paths.Base, "Logs"));
+		Directory.CreateDirectory(text);
+		string text2 = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'");
+		string path = "Voidstrap_" + text2 + ".log";
+		string text3 = (FileLocation = Path.Combine(text, path));
+		try
+		{
+			_fileStream = new FileStream(text3, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, useAsync: true);
+			Initialized = true;
+			if (History.Count > 0)
+			{
+				WriteToLogAsync(string.Join("\r\n", History));
+			}
+			WriteLine("Logger::Initialize", "Logger initialized at " + text3);
+			CleanupOldLogs(text);
+		}
+		catch (UnauthorizedAccessException)
+		{
+			if (!NoWriteMode)
+			{
+				WriteLine("Logger::Initialize", "No write access to " + text);
+				Frontend.ShowMessageBox(string.Format(Strings.Logger_NoWriteMode, text), MessageBoxImage.Exclamation);
+				NoWriteMode = true;
+			}
+		}
+		catch (IOException ex2)
+		{
+			WriteLine("Logger::Initialize", "Failed to initialize due to IO exception: " + ex2.Message);
+		}
+	}
 
-            if (File.Exists(location))
-            {
-                WriteLine(LOG_IDENT, "Failed to initialize because log file already exists");
-                return;
-            }
+	private void CleanupOldLogs(string directory)
+	{
+		if (!Paths.Initialized || !Directory.Exists(directory))
+		{
+			return;
+		}
+		FileInfo[] files = new DirectoryInfo(directory).GetFiles();
+		foreach (FileInfo fileInfo in files)
+		{
+			if (!(fileInfo.LastWriteTimeUtc.AddDays(7.0) > DateTime.UtcNow))
+			{
+				try
+				{
+					fileInfo.Delete();
+					WriteLine("Logger::Cleanup", "Deleted old log file '" + fileInfo.Name + "'");
+				}
+				catch (Exception ex)
+				{
+					WriteLine("Logger::Cleanup", "Failed to delete log '" + fileInfo.Name + "'");
+					WriteException("Logger::Cleanup", ex);
+				}
+			}
+		}
+	}
 
-            try
-            {
-                _filestream = File.Open(location, FileMode.Create, FileAccess.Write, FileShare.Read);
-            }
-            catch (IOException)
-            {
-                WriteLine(LOG_IDENT, "Failed to initialize because log file already exists");
-                return;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                if (NoWriteMode)
-                    return;
+	private void WriteLine(string message)
+	{
+		string text = DateTime.UtcNow.ToString("s") + "Z";
+		string text2 = message.Replace(Paths.UserProfile, "%UserProfile%", StringComparison.InvariantCultureIgnoreCase);
+		string text3 = text + " " + text2;
+		History.Add(text3);
+		if (History.Count > 150)
+		{
+			History.RemoveAt(0);
+		}
+		WriteToLogAsync(text3);
+	}
 
-                WriteLine(LOG_IDENT, $"Failed to initialize because Bloxstrap cannot write to {directory}");
+	public void WriteLine(string identifier, string message)
+	{
+		WriteLine("[" + identifier + "] " + message);
+	}
 
-                Frontend.ShowMessageBox(
-                    String.Format(Strings.Logger_NoWriteMode, directory), 
-                    System.Windows.MessageBoxImage.Warning, 
-                    System.Windows.MessageBoxButton.OK
-                );
+	public void WriteException(string identifier, Exception ex)
+	{
+		string value = $"0x{ex.HResult:X8}";
+		WriteLine($"[{identifier}] ({value}) {ex}");
+	}
 
-                NoWriteMode = true;
+	private async Task WriteToLogAsync(string message)
+	{
+		if (!Initialized || _fileStream == null)
+		{
+			return;
+		}
+		byte[] buffer = Encoding.UTF8.GetBytes(message + "\r\n");
+		try
+		{
+			await _semaphore.WaitAsync().ConfigureAwait(continueOnCapturedContext: false);
+			await _fileStream.WriteAsync(buffer, 0, buffer.Length).ConfigureAwait(continueOnCapturedContext: false);
+			await _fileStream.FlushAsync().ConfigureAwait(continueOnCapturedContext: false);
+		}
+		catch (ObjectDisposedException)
+		{
+		}
+		finally
+		{
+			_semaphore.Release();
+		}
+	}
 
-                return;
-            }
-            
-
-            Initialized = true;
-
-            if (History.Count > 0)
-                WriteToLog(string.Join("\r\n", History));
-
-            WriteLine(LOG_IDENT, "Finished initializing!");
-
-            FileLocation = location;
-
-            // clean up any logs older than a week
-            if (Paths.Initialized && Directory.Exists(Paths.Logs))
-            {
-                foreach (FileInfo log in new DirectoryInfo(Paths.Logs).GetFiles())
-                {
-                    if (log.LastWriteTimeUtc.AddDays(7) > DateTime.UtcNow)
-                        continue;
-
-                    WriteLine(LOG_IDENT, $"Cleaning up old log file '{log.Name}'");
-
-                    try
-                    {
-                       log.Delete();
-                    }
-                    catch (Exception ex)
-                    {
-                        WriteLine(LOG_IDENT, "Failed to delete log!");
-                        WriteException(LOG_IDENT, ex);
-                    }
-                }
-            }
-        }
-
-        private void WriteLine(string message)
-        {
-            string timestamp = DateTime.UtcNow.ToString("s") + "Z";
-            string outcon = $"{timestamp} {message}";
-            string outlog = outcon.Replace(Paths.UserProfile, "%UserProfile%", StringComparison.InvariantCultureIgnoreCase);
-
-            Debug.WriteLine(outcon);
-            WriteToLog(outlog);
-
-            History.Add(outlog);
-        }
-
-        public void WriteLine(string identifier, string message) => WriteLine($"[{identifier}] {message}");
-
-        public void WriteException(string identifier, Exception ex)
-        {
-            Thread.CurrentThread.CurrentUICulture = CultureInfo.InvariantCulture;
-
-            string hresult = "0x" + ex.HResult.ToString("X8");
-
-            WriteLine($"[{identifier}] ({hresult}) {ex}");
-
-            Thread.CurrentThread.CurrentUICulture = Locale.CurrentCulture;
-        }
-
-        private async void WriteToLog(string message)
-        {
-            if (!Initialized)
-                return;
-
-            try
-            {
-                await _semaphore.WaitAsync();
-                await _filestream!.WriteAsync(Encoding.UTF8.GetBytes($"{message}\r\n"));
-
-                _ = _filestream.FlushAsync();
-            }
-            finally
-            {
-                _semaphore.Release();
-            }
-        }
-    }
+	public void Dispose()
+	{
+		_fileStream?.Dispose();
+		_semaphore.Dispose();
+	}
 }

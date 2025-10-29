@@ -1,30 +1,34 @@
-﻿using System.Reflection;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading.Tasks;
 
-namespace Bloxstrap
+namespace Voidstrap;
+
+internal static class Resource
 {
-    static class Resource
-    {
-        static readonly Assembly assembly = Assembly.GetExecutingAssembly();
-        static readonly string[] resourceNames = assembly.GetManifestResourceNames();
+	private static readonly Assembly assembly = Assembly.GetExecutingAssembly();
 
-        public static Stream GetStream(string name)
-        {
-            string path = resourceNames.Single(str => str.EndsWith(name));
-            return assembly.GetManifestResourceStream(path)!;
-        }
+	private static readonly string[] resourceNames = assembly.GetManifestResourceNames();
 
-        public static async Task<byte[]> Get(string name)
-        {
-            using var stream = GetStream(name);
-            using var memoryStream = new MemoryStream();
-            
-            await stream.CopyToAsync(memoryStream);
-            return memoryStream.ToArray();
-        }
+	public static Stream GetStream(string name)
+	{
+		string name2 = resourceNames.Single((string str) => str.EndsWith(name));
+		return assembly.GetManifestResourceStream(name2);
+	}
 
-        public static async Task<string> GetString(string name)
-        {
-            return Encoding.UTF8.GetString(await Get(name));
-        }
-    }
+	public static async Task<byte[]> Get(string name)
+	{
+		using Stream stream = GetStream(name);
+		using MemoryStream memoryStream = new MemoryStream();
+		await stream.CopyToAsync(memoryStream);
+		return memoryStream.ToArray();
+	}
+
+	public static async Task<string> GetString(string name)
+	{
+		Encoding uTF = Encoding.UTF8;
+		return uTF.GetString(await Get(name));
+	}
 }

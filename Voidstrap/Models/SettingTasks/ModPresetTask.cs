@@ -1,60 +1,62 @@
-﻿using Bloxstrap.Models.Entities;
-using Bloxstrap.Models.SettingTasks.Base;
+using System.Collections.Generic;
+using System.IO;
+using Voidstrap.Models.Entities;
+using Voidstrap.Models.SettingTasks.Base;
+using Voidstrap.Utility;
 
-namespace Bloxstrap.Models.SettingTasks
+namespace Voidstrap.Models.SettingTasks;
+
+public class ModPresetTask : BoolBaseTask
 {
-    public class ModPresetTask : BoolBaseTask
-    {
-        private Dictionary<string, ModPresetFileData> _fileDataMap = new();
-        
-        private Dictionary<string, string> _pathMap;
+	private Dictionary<string, ModPresetFileData> _fileDataMap = new Dictionary<string, ModPresetFileData>();
 
-        public ModPresetTask(string name, string path, string resource) : this(name, new() {{ path, resource }}) { }
+	private Dictionary<string, string> _pathMap;
 
-        public ModPresetTask(string name, Dictionary<string, string> pathMap) : base("ModPreset", name)
-        {
-            _pathMap = pathMap;
+	public ModPresetTask(string name, string path, string resource)
+		: this(name, new Dictionary<string, string> { { path, resource } })
+	{
+	}
 
-            foreach (var pair in _pathMap)
-            {
-                var data = new ModPresetFileData(pair.Key, pair.Value);
+	public ModPresetTask(string name, Dictionary<string, string> pathMap)
+		: base("ModPreset", name)
+	{
+		_pathMap = pathMap;
+		foreach (KeyValuePair<string, string> item in _pathMap)
+		{
+			ModPresetFileData modPresetFileData = new ModPresetFileData(item.Key, item.Value);
+			if (modPresetFileData.HashMatches() && !OriginalState)
+			{
+				OriginalState = true;
+			}
+			_fileDataMap[item.Key] = modPresetFileData;
+		}
+	}
 
-                if (data.HashMatches() && !OriginalState)
-                    OriginalState = true;
-
-                _fileDataMap[pair.Key] = data;
-            }
-        }
-
-        public override void Execute()
-        {
-            if (NewState == OriginalState)
-                return;
-
-            foreach (var pair in _fileDataMap)
-            {
-                var data = pair.Value;
-                bool hashMatches = data.HashMatches();
-
-                if (NewState && !hashMatches)
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(data.FullFilePath)!);
-
-                    using var resourceStream = data.ResourceStream;
-                    using var memoryStream = new MemoryStream();
-                    resourceStream.CopyTo(memoryStream);
-
-                    Filesystem.AssertReadOnly(data.FullFilePath);
-                    File.WriteAllBytes(data.FullFilePath, memoryStream.ToArray());
-                }
-                else if (!NewState && hashMatches)
-                {
-                    Filesystem.AssertReadOnly(data.FullFilePath);
-                    File.Delete(data.FullFilePath);
-                }
-            }
-
-            OriginalState = NewState;
-        }
-    }
+	public override void Execute()
+	{
+		if (NewState == OriginalState)
+		{
+			return;
+		}
+		foreach (KeyValuePair<string, ModPresetFileData> item in _fileDataMap)
+		{
+			ModPresetFileData value = item.Value;
+			bool flag = value.HashMatches();
+			if (NewState && !flag)
+			{
+				Directory.CreateDirectory(Path.GetDirectoryName(value.FullFilePath));
+				using Stream stream = value.ResourceStream;
+				using MemoryStream memoryStream = new MemoryStream();
+				stream.CopyTo(memoryStream);
+				Filesystem.AssertReadOnly(value.FullFilePath);
+				File.WriteAllBytes(value.FullFilePath, memoryStream.ToArray());
+			}
+			else if (!NewState && flag)
+			{
+				Filesystem.AssertReadOnly(value.FullFilePath);
+				File.Delete(value.FullFilePath);
+			}
+		}
+		OriginalState = NewState;
+	}
 }

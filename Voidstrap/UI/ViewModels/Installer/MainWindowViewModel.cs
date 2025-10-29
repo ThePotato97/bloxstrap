@@ -1,52 +1,62 @@
-﻿using System.Windows.Input;
+using System;
+using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
+using Voidstrap.Resources;
 
-namespace Bloxstrap.UI.ViewModels.Installer
+namespace Voidstrap.UI.ViewModels.Installer;
+
+public class MainWindowViewModel : NotifyPropertyChangedViewModel
 {
-    public class MainWindowViewModel : NotifyPropertyChangedViewModel
-    {
-        public string NextButtonText { get; private set; } = Strings.Common_Navigation_Next;
+	public string NextButtonText { get; private set; } = Strings.Common_Navigation_Next;
 
-        public bool BackButtonEnabled { get; private set; } = false;
+	public bool BackButtonEnabled { get; private set; }
 
-        public bool NextButtonEnabled { get; private set; } = false;
+	public bool NextButtonEnabled { get; private set; }
 
-        public int ButtonWidth { get; } = Locale.CurrentCulture.Name.StartsWith("bg") ? 112 : 96;
+	public int ButtonWidth { get; } = Locale.CurrentCulture.Name.StartsWith("bg") ? 112 : 96;
 
-        public ICommand BackPageCommand => new RelayCommand(BackPage);
-        
-        public ICommand NextPageCommand => new RelayCommand(NextPage);
-        
-        public ICommand CloseWindowCommand => new RelayCommand(CloseWindow);
+	public ICommand BackPageCommand => new RelayCommand(BackPage);
 
-        public event EventHandler<string>? PageRequest;
+	public ICommand NextPageCommand => new RelayCommand(NextPage);
 
-        public event EventHandler? CloseWindowRequest;
+	public ICommand CloseWindowCommand => new RelayCommand(CloseWindow);
 
-        public void SetButtonEnabled(string type, bool state)
-        {
-            if (type == "next")
-            {
-                NextButtonEnabled = state;
-                OnPropertyChanged(nameof(NextButtonEnabled));
-            }
-            else if (type == "back")
-            {
-                BackButtonEnabled = state;
-                OnPropertyChanged(nameof(BackButtonEnabled));
-            }
-        }
+	public event EventHandler<string>? PageRequest;
 
-        public void SetNextButtonText(string text)
-        {
-            NextButtonText = text;
-            OnPropertyChanged(nameof(NextButtonText));
-        }
+	public event EventHandler? CloseWindowRequest;
 
-        private void BackPage() => PageRequest?.Invoke(this, "back");
+	public void SetButtonEnabled(string type, bool state)
+	{
+		if (type == "next")
+		{
+			NextButtonEnabled = state;
+			OnPropertyChanged("NextButtonEnabled");
+		}
+		else if (type == "back")
+		{
+			BackButtonEnabled = state;
+			OnPropertyChanged("BackButtonEnabled");
+		}
+	}
 
-        private void NextPage() => PageRequest?.Invoke(this, "next");
+	public void SetNextButtonText(string text)
+	{
+		NextButtonText = text;
+		OnPropertyChanged("NextButtonText");
+	}
 
-        private void CloseWindow() => CloseWindowRequest?.Invoke(this, new EventArgs());
-    }
+	private void BackPage()
+	{
+		this.PageRequest?.Invoke(this, "back");
+	}
+
+	private void NextPage()
+	{
+		this.PageRequest?.Invoke(this, "next");
+	}
+
+	private void CloseWindow()
+	{
+		this.CloseWindowRequest?.Invoke(this, new EventArgs());
+	}
 }

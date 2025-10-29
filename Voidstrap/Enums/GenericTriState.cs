@@ -1,9 +1,8 @@
-﻿namespace Bloxstrap.Enums
+namespace Voidstrap.Enums;
+
+public enum GenericTriState
 {
-    public enum GenericTriState
-    {
-        Successful,
-        Failed,
-        Unknown
-    }
+	Successful,
+	Failed,
+	Unknown
 }

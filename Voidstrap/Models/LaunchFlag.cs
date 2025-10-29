@@ -1,22 +1,45 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System;
 
-namespace Bloxstrap.Models
+namespace Voidstrap.Models;
+
+public class LaunchFlag
 {
-    public class LaunchFlag
-    {
-        public string Identifiers { get; private set; }
+	private bool _active;
 
-        public bool Active = false;
+	public string Identifiers { get; }
 
-        public string? Data;
+	public bool Active
+	{
+		get
+		{
+			return _active;
+		}
+		set
+		{
+			_active = value;
+		}
+	}
 
-        public LaunchFlag(string identifiers)
-        {
-            Identifiers = identifiers;
-        }
-    }
+	public string? Data { get; set; }
+
+	public LaunchFlag(string identifiers)
+	{
+		Identifiers = identifiers ?? throw new ArgumentNullException("identifiers");
+		_active = false;
+	}
+
+	public void Activate()
+	{
+		_active = true;
+	}
+
+	public void Deactivate()
+	{
+		_active = false;
+	}
+
+	public void Toggle()
+	{
+		_active = !_active;
+	}
 }

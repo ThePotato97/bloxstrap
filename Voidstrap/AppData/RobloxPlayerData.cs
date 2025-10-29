@@ -1,26 +1,29 @@
-﻿using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using Voidstrap.Models.Persistable;
 
-namespace Bloxstrap.AppData
+namespace Voidstrap.AppData;
+
+public class RobloxPlayerData : CommonAppData, IAppData
 {
-    public class RobloxPlayerData : CommonAppData, IAppData
-    {
-        public string ProductName => "Roblox";
+	public string ProductName => "Roblox";
 
-        public string BinaryType => "WindowsPlayer";
+	public string BinaryType => "WindowsPlayer";
 
-        public string RegistryName => "RobloxPlayer";
+	public string RegistryName => "RobloxPlayer";
 
-        public override string ExecutableName => "RobloxPlayerBeta.exe";
+	public override string ExecutableName
+	{
+		get
+		{
+			if (!App.Settings.Prop.RenameClientToEuroTrucks2)
+			{
+				return "RobloxPlayerBeta.exe";
+			}
+			return "eurotrucks2.exe";
+		}
+	}
 
-        public override AppState State => App.RobloxState.Prop.Player;
+	public override AppState State => App.State.Prop.Player;
 
-        public override IReadOnlyDictionary<string, string> PackageDirectoryMap { get; set; } = new Dictionary<string, string>()
-        {
-            { "RobloxApp.zip", @"" }
-        };
-    }
+	public override IReadOnlyDictionary<string, string> PackageDirectoryMap { get; set; } = new Dictionary<string, string> { { "RobloxApp.zip", "" } };
 }

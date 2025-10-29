@@ -1,140 +1,128 @@
-﻿using System.Windows;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Media;
+using Voidstrap.Resources;
 
-namespace Bloxstrap
+namespace Voidstrap;
+
+internal static class Locale
 {
-    internal static class Locale
-    {
-        public static CultureInfo CurrentCulture { get; private set; } = CultureInfo.InvariantCulture;
+	public const string DefaultLocale = "nil";
 
-        public static bool RightToLeft { get; private set; } = false;
+	private static readonly HashSet<string> _rtlLocales = new HashSet<string> { "ar", "he", "fa" };
 
-        private static readonly List<string> _rtlLocales = new() { "ar", "he", "fa" };
+	public static readonly Dictionary<string, string> SupportedLocales = new Dictionary<string, string>
+	{
+		{
+			"nil",
+			Strings.Common_SystemDefault
+		},
+		{ "en-US", "English (Recommended)" },
+		{ "ar", "العربية" },
+		{ "bg", "Български" },
+		{ "cs", "Čeština" },
+		{ "de", "Deutsch" },
+		{ "es-ES", "Español" },
+		{ "fa", "فارسی" },
+		{ "fi", "Suomi" },
+		{ "fil", "Filipino" },
+		{ "fr", "Français" },
+		{ "hr", "Hrvatski" },
+		{ "hu", "Magyar" },
+		{ "id", "Bahasa Indonesia" },
+		{ "it", "Italiano" },
+		{ "ja", "日本語" },
+		{ "ko", "한국어" },
+		{ "lt", "Lietuvių" },
+		{ "ms", "Malay" },
+		{ "nl", "Nederlands" },
+		{ "pl", "Polski" },
+		{ "pt-BR", "Português (Brasil)" },
+		{ "ro", "Română" },
+		{ "ru", "Русский" },
+		{ "sv-SE", "Svenska" },
+		{ "th", "ภาษาไทย" },
+		{ "tr", "Türkçe" },
+		{ "uk", "Українська" },
+		{ "vi", "Tiếng Việt" },
+		{ "zh-CN", "中文 (简体)" },
+		{ "zh-TW", "中文 (繁體)" }
+	};
 
-        public static readonly Dictionary<string, string> SupportedLocales = new()
-        {
-            { "nil", Strings.Common_SystemDefault },
-            { "en", "English" },
-            { "en-US", "English (United States)" },
-#if QA_BUILD
-            { "sq", "Albanian" }, // Albanian (TODO: translate string)
-#endif
-            { "ar", "العربية" }, // Arabic
-            { "bg", "Български" }, // Bulgarian
-#if QA_BUILD
-            { "bn", "বাংলা" }, // Bengali
-#endif
-            { "bs", "Bosanski" }, // Bosnian
-            { "cs", "Čeština" }, // Czech
-            { "de", "Deutsch" }, // German
-            { "da", "Dansk" }, // Danish
-            { "es-ES", "Español" }, // Spanish
-#if QA_BUILD
-            { "el", "Ελληνικά" }, // Greek
-#endif
-            { "fa", "فارسی" }, // Persian
-            { "fi", "Suomi" }, // Finnish
-            { "fil", "Filipino" }, // Filipino
-            { "fr", "Français" }, // French
-#if QA_BUILD
-            { "he", "עברית‎" }, // Hebrew
-            { "hi", "Hindi (Latin)" }, // Hindi
-#endif
-            { "hr", "Hrvatski" }, // Croatian
-            { "hu", "Magyar" }, // Hungarian
-#if QA_BUILD
-            { "is", "Íslenska" }, // Icelandic
-#endif
-            { "id", "Bahasa Indonesia" }, // Indonesian
-            { "it", "Italiano" }, // Italian
-            { "ja", "日本語" }, // Japanese
-            { "ko", "한국어" }, // Korean
-            { "lv", "Latviešu" }, // Latvian
-            { "lt", "Lietuvių" }, // Lithuanian
-            { "ms", "Malay" }, // Malay
-            { "nl", "Nederlands" }, // Dutch
-#if QA_BUILD
-            { "et", "Eesti Keel" }, // Estonian
-            { "no", "Bokmål" }, // Norwegian
-#endif
-            { "pl", "Polski" }, // Polish
-#if QA_BUILD
-            { "pt-PT", "Portugese (European)" }, // Portuguese (TODO: translate)
-#endif
-            { "pt-BR", "Português (Brasil)" }, // Portuguese, Brazilian
-            { "ro", "Română" }, // Romanian
-            { "ru", "Русский" }, // Russian
-#if QA_BUILD
-            { "sr-CS", "Serbian (Latin)" }, // Serbian (TODO: translate)
-#endif
-            { "sv-SE", "Svenska" }, // Swedish
-            { "th", "ภาษาไทย" }, // Thai
-            { "tr", "Türkçe" }, // Turkish
-            { "uk", "Українська" }, // Ukrainian
-            { "vi", "Tiếng Việt" }, // Vietnamese
-            { "zh-CN", "中文 (简体)" }, // Chinese Simplified
-            { "zh-HK", "中文 (香港)" }, // Chinese Traditional, Hong Kong
-            { "zh-TW", "中文 (繁體)" } // Chinese Traditional
-        };
+	public static CultureInfo CurrentCulture { get; private set; } = CultureInfo.InvariantCulture;
 
-        public static string GetIdentifierFromName(string language) => SupportedLocales.FirstOrDefault(x => x.Value == language).Key ?? "nil";
+	public static bool RightToLeft { get; private set; } = false;
 
-        public static List<string> GetLanguages()
-        {
-            var languages = new List<string>();
-            
-            languages.AddRange(SupportedLocales.Values.Take(3));
-            languages.AddRange(SupportedLocales.Values.Where(x => !languages.Contains(x)).OrderBy(x => x));
-            languages[0] = Strings.Common_SystemDefault; // set again for any locale changes
+	public static string GetIdentifierFromName(string language)
+	{
+		return SupportedLocales.FirstOrDefault<KeyValuePair<string, string>>((KeyValuePair<string, string> x) => x.Value == language).Key ?? "nil";
+	}
 
-            return languages;
-        }
+	public static List<string> GetLanguages()
+	{
+		List<string> languages = SupportedLocales.Values.Take(3).ToList();
+		languages.AddRange(from x in SupportedLocales.Values
+			where !languages.Contains(x)
+			orderby x
+			select x);
+		languages[0] = Strings.Common_SystemDefault;
+		return languages;
+	}
 
-        public static void Set(string identifier)
-        {
-            if (!SupportedLocales.ContainsKey(identifier))
-                identifier = "nil";
+	public static void Set(string identifier)
+	{
+		if (!SupportedLocales.ContainsKey(identifier))
+		{
+			identifier = "nil";
+		}
+		if (identifier == "nil")
+		{
+			CurrentCulture = Thread.CurrentThread.CurrentUICulture;
+		}
+		else
+		{
+			try
+			{
+				CurrentCulture = new CultureInfo(identifier);
+			}
+			catch (CultureNotFoundException)
+			{
+				CurrentCulture = CultureInfo.InvariantCulture;
+			}
+			CultureInfo.DefaultThreadCurrentUICulture = CurrentCulture;
+			Thread.CurrentThread.CurrentUICulture = CurrentCulture;
+		}
+		RightToLeft = IsRightToLeft(CurrentCulture.Name);
+	}
 
-            if (identifier == "nil")
-            {
-                CurrentCulture = Thread.CurrentThread.CurrentUICulture;
-            }
-            else
-            {
-                CurrentCulture = new CultureInfo(identifier);
+	private static bool IsRightToLeft(string cultureName)
+	{
+		string item = cultureName.Substring(0, 2);
+		return _rtlLocales.Contains(item);
+	}
 
-                CultureInfo.DefaultThreadCurrentUICulture = CurrentCulture;
-                Thread.CurrentThread.CurrentUICulture = CurrentCulture;
-            }
-
-            RightToLeft = _rtlLocales.Any(CurrentCulture.Name.StartsWith);
-        }
-
-        public static void Initialize()
-        {
-            Set("nil");
-
-            // https://supportcenter.devexpress.com/ticket/details/t905790/is-there-a-way-to-set-right-to-left-mode-in-wpf-for-the-whole-application
-            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
-            {
-                var window = (Window)sender;
-
-                if (RightToLeft)
-                {
-                    window.FlowDirection = FlowDirection.RightToLeft;
-
-                    if (window.ContextMenu is not null)
-                        window.ContextMenu.FlowDirection = FlowDirection.RightToLeft;
-                }
-                else if (CurrentCulture.Name.StartsWith("th"))
-                {
-                    window.FontFamily = new System.Windows.Media.FontFamily(new Uri("pack://application:,,,/Resources/Fonts/"), "./#Noto Sans Thai");
-                }
-
-#if QA_BUILD
-                window.BorderBrush = System.Windows.Media.Brushes.Red;
-                window.BorderThickness = new Thickness(4);
-#endif
-            }));
-        }
-    }
+	public static void Initialize()
+	{
+		Set("nil");
+		EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, (RoutedEventHandler)delegate(object sender, RoutedEventArgs _)
+		{
+			Window window = (Window)sender;
+			if (RightToLeft)
+			{
+				window.FlowDirection = FlowDirection.RightToLeft;
+				if (window.ContextMenu != null)
+				{
+					window.ContextMenu.FlowDirection = FlowDirection.RightToLeft;
+				}
+			}
+			else if (CurrentCulture.Name.StartsWith("th"))
+			{
+				window.FontFamily = new FontFamily(new Uri("pack://application:,,,/Resources/Fonts/"), "./#Noto Sans Thai");
+			}
+		});
+	}
 }

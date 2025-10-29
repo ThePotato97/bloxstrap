@@ -1,131 +1,132 @@
-﻿using Bloxstrap.AppData;
-using Bloxstrap.Integrations;
-using Bloxstrap.Models;
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Voidstrap.Integrations;
+using Voidstrap.Models;
+using Voidstrap.UI;
+using Voidstrap.Utility;
 
-namespace Bloxstrap
+namespace Voidstrap;
+
+public class Watcher : IDisposable
 {
-    public class Watcher : IDisposable
-    {
-        private readonly InterProcessLock _lock = new("Watcher");
+	private readonly InterProcessLock _lock = new InterProcessLock("Watcher");
 
-        private readonly WatcherData? _watcherData;
-        
-        private readonly NotifyIconWrapper? _notifyIcon;
+	private readonly WatcherData? _watcherData;
 
-        public readonly ActivityWatcher? ActivityWatcher;
+	private readonly NotifyIconWrapper? _notifyIcon;
 
-        public readonly DiscordRichPresence? RichPresence;
+	public readonly ActivityWatcher? ActivityWatcher;
 
-        public Watcher()
-        {
-            const string LOG_IDENT = "Watcher";
+	public readonly DiscordRichPresence? RichPresence;
 
-            if (!_lock.IsAcquired)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Watcher instance already exists");
-                return;
-            }
+	public readonly IntegrationWatcher? IntegrationWatcher;
 
-            string? watcherDataArg = App.LaunchSettings.WatcherFlag.Data;
+	public Watcher()
+	{
+		if (!_lock.IsAcquired)
+		{
+			App.Logger.WriteLine("Watcher", "Watcher instance already exists");
+			return;
+		}
+		string data = App.LaunchSettings.WatcherFlag.Data;
+		if (string.IsNullOrEmpty(data))
+		{
+			throw new Exception("Watcher data not specified");
+		}
+		if (!string.IsNullOrEmpty(data))
+		{
+			_watcherData = JsonSerializer.Deserialize<WatcherData>(Encoding.UTF8.GetString(Convert.FromBase64String(data)));
+		}
+		if (_watcherData == null)
+		{
+			throw new Exception("Watcher data is invalid");
+		}
+		if (App.Settings.Prop.EnableActivityTracking)
+		{
+			ActivityWatcher = new ActivityWatcher(_watcherData.LogFile);
+			if (App.Settings.Prop.UseDisableAppPatch)
+			{
+				ActivityWatcher.OnAppClose += delegate
+				{
+					App.Logger.WriteLine("Watcher", "Received desktop app exit, closing Roblox");
+					using Process process = Process.GetProcessById(_watcherData.ProcessId);
+					process.CloseMainWindow();
+				};
+			}
+			if (App.Settings.Prop.UseDiscordRichPresence)
+			{
+				RichPresence = new DiscordRichPresence(ActivityWatcher);
+			}
+			IntegrationWatcher = new IntegrationWatcher(ActivityWatcher);
+		}
+		_notifyIcon = new NotifyIconWrapper(this);
+	}
 
-            if (String.IsNullOrEmpty(watcherDataArg))
-            {
-#if DEBUG
-                string path = new RobloxPlayerData().ExecutablePath;
-                using var gameClientProcess = Process.Start(path);
+	public void KillRobloxProcess()
+	{
+		CloseProcess(_watcherData.ProcessId, force: true);
+	}
 
-                _watcherData = new() { ProcessId = gameClientProcess.Id };
-#else
-                throw new Exception("Watcher data not specified");
-#endif
-            }
-            else
-            {
-                _watcherData = JsonSerializer.Deserialize<WatcherData>(Encoding.UTF8.GetString(Convert.FromBase64String(watcherDataArg)));
-            }
+	public void CloseProcess(int pid, bool force = false)
+	{
+		try
+		{
+			using Process process = Process.GetProcessById(pid);
+			App.Logger.WriteLine("Watcher::CloseProcess", $"Killing process '{process.ProcessName}' (pid={pid}, force={force})");
+			if (process.HasExited)
+			{
+				App.Logger.WriteLine("Watcher::CloseProcess", $"PID {pid} has already exited");
+			}
+			else if (force)
+			{
+				process.Kill();
+			}
+			else
+			{
+				process.CloseMainWindow();
+			}
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("Watcher::CloseProcess", $"PID {pid} could not be closed");
+			App.Logger.WriteException("Watcher::CloseProcess", ex);
+		}
+	}
 
-            if (_watcherData is null)
-                throw new Exception("Watcher data is invalid");
+	public async Task Run()
+	{
+		if (!_lock.IsAcquired || _watcherData == null)
+		{
+			return;
+		}
+		ActivityWatcher?.Start();
+		while (Utilities.GetProcessesSafe().Any((Process x) => x.Id == _watcherData.ProcessId))
+		{
+			await Task.Delay(500);
+		}
+		if (_watcherData.AutoclosePids != null)
+		{
+			foreach (int autoclosePid in _watcherData.AutoclosePids)
+			{
+				CloseProcess(autoclosePid);
+			}
+		}
+		if (App.LaunchSettings.TestModeFlag.Active)
+		{
+			Process.Start(Paths.Process, "-settings -testmode");
+		}
+	}
 
-            if (App.Settings.Prop.EnableActivityTracking)
-            {
-                ActivityWatcher = new(_watcherData.LogFile);
-
-                if (App.Settings.Prop.UseDisableAppPatch)
-                {
-                    ActivityWatcher.OnAppClose += delegate
-                    {
-                        App.Logger.WriteLine(LOG_IDENT, "Received desktop app exit, closing Roblox");
-                        using var process = Process.GetProcessById(_watcherData.ProcessId);
-                        process.CloseMainWindow();
-                    };
-                }
-
-                if (App.Settings.Prop.UseDiscordRichPresence)
-                    RichPresence = new(ActivityWatcher);
-            }
-
-            _notifyIcon = new(this);
-        }
-
-        public void KillRobloxProcess() => CloseProcess(_watcherData!.ProcessId, true);
-
-        public void CloseProcess(int pid, bool force = false)
-        {
-            const string LOG_IDENT = "Watcher::CloseProcess";
-
-            try
-            {
-                using var process = Process.GetProcessById(pid);
-
-                App.Logger.WriteLine(LOG_IDENT, $"Killing process '{process.ProcessName}' (pid={pid}, force={force})");
-
-                if (process.HasExited)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"PID {pid} has already exited");
-                    return;
-                }
-
-                if (force)
-                    process.Kill();
-                else
-                    process.CloseMainWindow();
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"PID {pid} could not be closed");
-                App.Logger.WriteException(LOG_IDENT, ex);
-            }
-        }
-
-        public async Task Run()
-        {
-            if (!_lock.IsAcquired || _watcherData is null)
-                return;
-
-            ActivityWatcher?.Start();
-
-            while (Utilities.GetProcessesSafe().Any(x => x.Id == _watcherData.ProcessId))
-                await Task.Delay(1000);
-
-            if (_watcherData.AutoclosePids is not null)
-            {
-                foreach (int pid in _watcherData.AutoclosePids)
-                    CloseProcess(pid);
-            }
-
-            if (App.LaunchSettings.TestModeFlag.Active)
-                Process.Start(Paths.Process, "-settings -testmode");
-        }
-
-        public void Dispose()
-        {
-            App.Logger.WriteLine("Watcher::Dispose", "Disposing Watcher");
-
-            _notifyIcon?.Dispose();
-            RichPresence?.Dispose();
-
-            GC.SuppressFinalize(this);
-        }
-    }
+	public void Dispose()
+	{
+		App.Logger.WriteLine("Watcher::Dispose", "Disposing Watcher");
+		IntegrationWatcher?.Dispose();
+		_notifyIcon?.Dispose();
+		RichPresence?.Dispose();
+		GC.SuppressFinalize(this);
+	}
 }

@@ -1,32 +1,25 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Input;
-
 using CommunityToolkit.Mvvm.Input;
 
-namespace Bloxstrap.UI.ViewModels.Dialogs
+namespace Voidstrap.UI.ViewModels.Dialogs;
+
+internal class LanguageSelectorViewModel
 {
-    internal class LanguageSelectorViewModel
-    {
-        public event EventHandler? CloseRequestEvent;
+	public ICommand SetLocaleCommand => new RelayCommand(SetLocale);
 
-        public ICommand SetLocaleCommand => new RelayCommand(SetLocale);
+	public static List<string> Languages => Locale.GetLanguages();
 
-        public static List<string> Languages => Locale.GetLanguages();
+	public string SelectedLanguage { get; set; } = Locale.SupportedLocales[App.Settings.Prop.Locale];
 
-        public string SelectedLanguage { get; set; } = Locale.SupportedLocales[App.Settings.Prop.Locale];
+	public event EventHandler? CloseRequestEvent;
 
-        private void SetLocale()
-        {
-            string identifier = Locale.GetIdentifierFromName(SelectedLanguage);
-
-            Locale.Set(identifier);
-            App.Settings.Prop.Locale = identifier;
-
-            CloseRequestEvent?.Invoke(this, new());
-        }
-    }
+	private void SetLocale()
+	{
+		string identifierFromName = Locale.GetIdentifierFromName(SelectedLanguage);
+		Locale.Set(identifierFromName);
+		App.Settings.Prop.Locale = identifierFromName;
+		this.CloseRequestEvent?.Invoke(this, new EventArgs());
+	}
 }

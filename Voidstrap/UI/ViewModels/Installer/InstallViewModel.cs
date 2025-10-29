@@ -1,100 +1,118 @@
-﻿using System.Windows;
+using System;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Forms;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 
-namespace Bloxstrap.UI.ViewModels.Installer
+namespace Voidstrap.UI.ViewModels.Installer;
+
+public class InstallViewModel : NotifyPropertyChangedViewModel
 {
-    public class InstallViewModel : NotifyPropertyChangedViewModel
-    {
-        private readonly Bloxstrap.Installer installer = new();
+	private readonly Voidstrap.Installer installer = new Voidstrap.Installer();
 
-        private readonly string _originalInstallLocation;
+	private readonly string _originalInstallLocation;
 
-        public EventHandler<bool>? SetCanContinueEvent;
+	public EventHandler<bool>? SetCanContinueEvent;
 
-        public string InstallLocation 
-        {
-            get => installer.InstallLocation;
-            set
-            {
-                if (!String.IsNullOrEmpty(ErrorMessage))
-                {
-                    SetCanContinueEvent?.Invoke(this, true);
+	public string InstallLocation
+	{
+		get
+		{
+			return installer.InstallLocation;
+		}
+		set
+		{
+			if (!string.IsNullOrEmpty(ErrorMessage))
+			{
+				SetCanContinueEvent?.Invoke(this, e: true);
+				installer.InstallLocationError = "";
+				OnPropertyChanged("ErrorMessage");
+			}
+			installer.InstallLocation = value;
+			OnPropertyChanged("DataFoundMessageVisibility");
+		}
+	}
 
-                    installer.InstallLocationError = "";
-                    OnPropertyChanged(nameof(ErrorMessage));
-                }
+	public Visibility DataFoundMessageVisibility
+	{
+		get
+		{
+			if (!installer.ExistingDataPresent)
+			{
+				return Visibility.Collapsed;
+			}
+			return Visibility.Visible;
+		}
+	}
 
-                installer.InstallLocation = value;
-                OnPropertyChanged(nameof(DataFoundMessageVisibility));
-            }
-        }
+	public string ErrorMessage => installer.InstallLocationError;
 
-        public Visibility DataFoundMessageVisibility => installer.ExistingDataPresent ? Visibility.Visible : Visibility.Collapsed;
+	public bool CreateDesktopShortcuts
+	{
+		get
+		{
+			return installer.CreateDesktopShortcuts;
+		}
+		set
+		{
+			installer.CreateDesktopShortcuts = value;
+		}
+	}
 
-        public string ErrorMessage => installer.InstallLocationError;
+	public bool CreateStartMenuShortcuts
+	{
+		get
+		{
+			return installer.CreateStartMenuShortcuts;
+		}
+		set
+		{
+			installer.CreateStartMenuShortcuts = value;
+		}
+	}
 
-        public bool CreateDesktopShortcuts
-        {
-            get => installer.CreateDesktopShortcuts;
-            set => installer.CreateDesktopShortcuts = value;
-        }
-        
-        public bool CreateStartMenuShortcuts
-        {
-            get => installer.CreateStartMenuShortcuts;
-            set => installer.CreateStartMenuShortcuts = value;
-        }
+	public ICommand BrowseInstallLocationCommand => new RelayCommand(BrowseInstallLocation);
 
-        public bool AnalyticsEnabled
-        {
-            get => installer.EnableAnalytics;
-            set => installer.EnableAnalytics = value;
-        }
+	public ICommand ResetInstallLocationCommand => new RelayCommand(ResetInstallLocation);
 
-        public ICommand BrowseInstallLocationCommand => new RelayCommand(BrowseInstallLocation);
+	public ICommand OpenFolderCommand => new RelayCommand(OpenFolder);
 
-        public ICommand ResetInstallLocationCommand => new RelayCommand(ResetInstallLocation);
+	public InstallViewModel()
+	{
+		_originalInstallLocation = installer.InstallLocation;
+	}
 
-        public ICommand OpenFolderCommand => new RelayCommand(OpenFolder);
+	public bool DoInstall()
+	{
+		if (!installer.CheckInstallLocation())
+		{
+			SetCanContinueEvent?.Invoke(this, e: false);
+			OnPropertyChanged("ErrorMessage");
+			return false;
+		}
+		installer.DoInstall();
+		return true;
+	}
 
-        public InstallViewModel()
-        {
-            _originalInstallLocation = installer.InstallLocation;
-        }
+	private void BrowseInstallLocation()
+	{
+		using FolderBrowserDialog folderBrowserDialog = new FolderBrowserDialog();
+		if (folderBrowserDialog.ShowDialog() == DialogResult.OK)
+		{
+			InstallLocation = folderBrowserDialog.SelectedPath;
+			OnPropertyChanged("InstallLocation");
+		}
+	}
 
-        public bool DoInstall()
-        {
-            if (!installer.CheckInstallLocation())
-            {
-                SetCanContinueEvent?.Invoke(this, false);
+	private void ResetInstallLocation()
+	{
+		InstallLocation = _originalInstallLocation;
+		OnPropertyChanged("InstallLocation");
+	}
 
-                OnPropertyChanged(nameof(ErrorMessage));
-                return false;
-            }
-
-            installer.DoInstall();
-
-            return true;
-        }
-
-        private void BrowseInstallLocation()
-        {
-            using var dialog = new System.Windows.Forms.FolderBrowserDialog();
-
-            if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
-                return;
-
-            InstallLocation = dialog.SelectedPath;
-            OnPropertyChanged(nameof(InstallLocation));
-        }
-
-        private void ResetInstallLocation()
-        {
-            InstallLocation = _originalInstallLocation;
-            OnPropertyChanged(nameof(InstallLocation));
-        }
-
-        private void OpenFolder() => Process.Start("explorer.exe", Paths.Base);
-    }
+	private void OpenFolder()
+	{
+		Process.Start("explorer.exe", Paths.Base);
+	}
 }

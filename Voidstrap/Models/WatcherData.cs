@@ -1,11 +1,12 @@
-﻿namespace Bloxstrap.Models
+using System.Collections.Generic;
+
+namespace Voidstrap.Models;
+
+internal class WatcherData
 {
-    internal class WatcherData
-    {
-        public int ProcessId { get; set; }
+	public int ProcessId { get; set; }
 
-        public string? LogFile { get; set; }
+	public string? LogFile { get; set; }
 
-        public List<int>? AutoclosePids { get; set; }
-    }
+	public List<int>? AutoclosePids { get; set; }
 }

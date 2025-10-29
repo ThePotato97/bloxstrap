@@ -1,9 +1,8 @@
-﻿namespace Bloxstrap.Enums
+namespace Voidstrap.Enums;
+
+internal enum VersionComparison
 {
-    enum VersionComparison
-    {
-        LessThan = -1,
-        Equal = 0,
-        GreaterThan = 1
-    }
+	LessThan = -1,
+	Equal,
+	GreaterThan
 }

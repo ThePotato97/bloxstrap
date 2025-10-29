@@ -1,68 +1,109 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System;
 using System.Windows;
+using Voidstrap.Enums;
 
-namespace Bloxstrap.UI.ViewModels.Dialogs
+namespace Voidstrap.UI.ViewModels.Dialogs;
+
+internal class AddCustomThemeViewModel : NotifyPropertyChangedViewModel
 {
-    internal class AddCustomThemeViewModel : NotifyPropertyChangedViewModel
-    {
-        public static CustomThemeTemplate[] Templates => Enum.GetValues<CustomThemeTemplate>();
+	private string _filePath = "";
 
-        public CustomThemeTemplate Template { get; set; } = CustomThemeTemplate.Simple;
+	private string _nameError = "";
 
-        public string Name { get; set; } = "";
+	private string _fileError = "";
 
-        private string _filePath = "";
-        public string FilePath
-        {
-            get => _filePath;
-            set
-            {
-                if (_filePath != value)
-                {
-                    _filePath = value;
-                    OnPropertyChanged(nameof(FilePath));
-                    OnPropertyChanged(nameof(FilePathVisibility));
-                }
-            }
-        }
-        public Visibility FilePathVisibility => string.IsNullOrEmpty(FilePath) ? Visibility.Collapsed : Visibility.Visible;
+	public static CustomThemeTemplate[] Templates => Enum.GetValues<CustomThemeTemplate>();
 
-        public int SelectedTab { get; set; } = 0;
+	public CustomThemeTemplate Template { get; set; } = CustomThemeTemplate.Simple;
 
-        private string _nameError = "";
-        public string NameError
-        {
-            get => _nameError;
-            set
-            {
-                if (_nameError != value)
-                {
-                    _nameError = value;
-                    OnPropertyChanged(nameof(NameError));
-                    OnPropertyChanged(nameof(NameErrorVisibility));
-                }
-            }
-        }
-        public Visibility NameErrorVisibility => string.IsNullOrEmpty(NameError) ? Visibility.Collapsed : Visibility.Visible;
+	public string Name { get; set; } = "";
 
-        private string _fileError = "";
-        public string FileError
-        {
-            get => _fileError;
-            set
-            {
-                if (_fileError != value)
-                {
-                    _fileError = value;
-                    OnPropertyChanged(nameof(FileError));
-                    OnPropertyChanged(nameof(FileErrorVisibility));
-                }
-            }
-        }
-        public Visibility FileErrorVisibility => string.IsNullOrEmpty(FileError) ? Visibility.Collapsed : Visibility.Visible;
-    }
+	public string FilePath
+	{
+		get
+		{
+			return _filePath;
+		}
+		set
+		{
+			if (_filePath != value)
+			{
+				_filePath = value;
+				OnPropertyChanged("FilePath");
+				OnPropertyChanged("FilePathVisibility");
+			}
+		}
+	}
+
+	public Visibility FilePathVisibility
+	{
+		get
+		{
+			if (!string.IsNullOrEmpty(FilePath))
+			{
+				return Visibility.Visible;
+			}
+			return Visibility.Collapsed;
+		}
+	}
+
+	public int SelectedTab { get; set; }
+
+	public string NameError
+	{
+		get
+		{
+			return _nameError;
+		}
+		set
+		{
+			if (_nameError != value)
+			{
+				_nameError = value;
+				OnPropertyChanged("NameError");
+				OnPropertyChanged("NameErrorVisibility");
+			}
+		}
+	}
+
+	public Visibility NameErrorVisibility
+	{
+		get
+		{
+			if (!string.IsNullOrEmpty(NameError))
+			{
+				return Visibility.Visible;
+			}
+			return Visibility.Collapsed;
+		}
+	}
+
+	public string FileError
+	{
+		get
+		{
+			return _fileError;
+		}
+		set
+		{
+			if (_fileError != value)
+			{
+				_fileError = value;
+				OnPropertyChanged("FileError");
+				OnPropertyChanged("FileErrorVisibility");
+			}
+		}
+	}
+
+	public Visibility FileErrorVisibility
+	{
+		get
+		{
+			if (!string.IsNullOrEmpty(FileError))
+			{
+				return Visibility.Visible;
+			}
+			return Visibility.Collapsed;
+		}
+	}
 }

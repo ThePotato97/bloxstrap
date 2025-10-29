@@ -1,53 +1,60 @@
-﻿namespace Bloxstrap.Models.Entities
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Voidstrap.Exceptions;
+using Voidstrap.Models.APIs.Roblox;
+using Voidstrap.Utility;
+
+namespace Voidstrap.Models.Entities;
+
+public class UniverseDetails
 {
-    /// <summary>
-    /// Explicit loading. Load from cache before and after a fetch.
-    /// </summary>
-    public class UniverseDetails
-    {
-        private static List<UniverseDetails> _cache { get; set; } = new();
+	private static List<UniverseDetails> _cache { get; set; } = new List<UniverseDetails>();
 
-        public GameDetailResponse Data { get; set; } = null!;
+	public GameDetailResponse Data { get; set; }
 
-        /// <summary>
-        /// Returns data for a 128x128 icon
-        /// </summary>
-        public ThumbnailResponse Thumbnail { get; set; } = null!;
+	public ThumbnailResponse Thumbnail { get; set; }
 
-        public static UniverseDetails? LoadFromCache(long id)
-        {
-            var cacheQuery = _cache.Where(x => x.Data?.Id == id);
+	public static UniverseDetails? LoadFromCache(long id)
+	{
+		IEnumerable<UniverseDetails> source = _cache.Where(delegate(UniverseDetails x)
+		{
+			GameDetailResponse data = x.Data;
+			return data != null && data.Id == id;
+		});
+		if (source.Any())
+		{
+			return source.First();
+		}
+		return null;
+	}
 
-            if (cacheQuery.Any())
-                return cacheQuery.First();
+	public static Task FetchSingle(long id)
+	{
+		return FetchBulk(id.ToString());
+	}
 
-            return null;
-        }
-
-        public static Task FetchSingle(long id) => FetchBulk(id.ToString());
-
-        public static async Task FetchBulk(string ids)
-        {
-            var gameDetailResponse = await Http.GetJson<ApiArrayResponse<GameDetailResponse>>($"https://games.roblox.com/v1/games?universeIds={ids}");
-
-            if (!gameDetailResponse.Data.Any())
-                throw new InvalidHTTPResponseException("Roblox API for Game Details returned invalid data");
-
-            var universeThumbnailResponse = await Http.GetJson<ApiArrayResponse<ThumbnailResponse>>($"https://thumbnails.roblox.com/v1/games/icons?universeIds={ids}&returnPolicy=PlaceHolder&size=128x128&format=Png&isCircular=false");
-
-            if (!universeThumbnailResponse.Data.Any())
-                throw new InvalidHTTPResponseException("Roblox API for Game Thumbnails returned invalid data");
-
-            foreach (string strId in ids.Split(','))
-            {
-                long id = long.Parse(strId);
-
-                _cache.Add(new UniverseDetails
-                {
-                    Data = gameDetailResponse.Data.Where(x => x.Id == id).First(),
-                    Thumbnail = universeThumbnailResponse.Data.Where(x => x.TargetId == id).First(),
-                });
-            }
-        }
-    }
+	public static async Task FetchBulk(string ids)
+	{
+		ApiArrayResponse<GameDetailResponse> gameDetailResponse = await Http.GetJson<ApiArrayResponse<GameDetailResponse>>("https://games.roblox.com/v1/games?universeIds=" + ids);
+		if (!gameDetailResponse.Data.Any())
+		{
+			throw new InvalidHTTPResponseException("Roblox API for Game Details returned invalid data");
+		}
+		ApiArrayResponse<ThumbnailResponse> apiArrayResponse = await Http.GetJson<ApiArrayResponse<ThumbnailResponse>>("https://thumbnails.roblox.com/v1/games/icons?universeIds=" + ids + "&returnPolicy=PlaceHolder&size=128x128&format=Png&isCircular=false");
+		if (!apiArrayResponse.Data.Any())
+		{
+			throw new InvalidHTTPResponseException("Roblox API for Game Thumbnails returned invalid data");
+		}
+		string[] array = ids.Split(',');
+		foreach (string s in array)
+		{
+			long id = long.Parse(s);
+			_cache.Add(new UniverseDetails
+			{
+				Data = gameDetailResponse.Data.Where((GameDetailResponse x) => x.Id == id).First(),
+				Thumbnail = apiArrayResponse.Data.Where((ThumbnailResponse x) => x.TargetId == id).First()
+			});
+		}
+	}
 }

@@ -1,15 +1,23 @@
-﻿using System.Windows;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using System;
 
-namespace Bloxstrap.UI.ViewModels.Bootstrapper
+namespace Voidstrap.UI.ViewModels.Bootstrapper;
+
+public class ClassicFluentDialogViewModel : BootstrapperDialogViewModel
 {
-    public class ClassicFluentDialogViewModel : BootstrapperDialogViewModel
-    {
-        public double FooterOpacity => Environment.OSVersion.Version.Build >= 22000 ? 0.4 : 1;
+	public double FooterOpacity
+	{
+		get
+		{
+			if (Environment.OSVersion.Version.Build < 22000)
+			{
+				return 1.0;
+			}
+			return 0.4;
+		}
+	}
 
-        public ClassicFluentDialogViewModel(IBootstrapperDialog dialog) : base(dialog)
-        {
-        }
-    }
+	public ClassicFluentDialogViewModel(IBootstrapperDialog dialog)
+		: base(dialog)
+	{
+	}
 }

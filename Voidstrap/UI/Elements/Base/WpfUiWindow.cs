@@ -1,47 +1,89 @@
-﻿using System.Windows;
+using System;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Windows;
 using System.Windows.Interop;
+using Voidstrap.Enums;
+using Voidstrap.Extensions;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
 using Wpf.Ui.Mvvm.Contracts;
 using Wpf.Ui.Mvvm.Services;
 
-namespace Bloxstrap.UI.Elements.Base
+namespace Voidstrap.UI.Elements.Base;
+
+public abstract class WpfUiWindow : UiWindow, IDisposable
 {
-    public abstract class WpfUiWindow : UiWindow
-    {
-        private readonly IThemeService _themeService = new ThemeService();
+	private readonly IThemeService _themeService = new ThemeService();
 
-        public WpfUiWindow()
-        {
-            ApplyTheme();
-        }
+	private ThemeType? _lastAppliedTheme;
 
-        public void ApplyTheme()
-        {
-            const int customThemeIndex = 2; // index for CustomTheme merged dictionary
+	private bool _disposed;
 
-            _themeService.SetTheme(App.Settings.Prop.Theme.GetFinal() == Enums.Theme.Dark ? ThemeType.Dark : ThemeType.Light);
-            _themeService.SetSystemAccent();
+	protected WpfUiWindow()
+	{
+		ApplyTheme();
+	}
 
-            // there doesn't seem to be a way to query the name for merged dictionaries
-            var dict = new ResourceDictionary { Source = new Uri($"pack://application:,,,/UI/Style/{Enum.GetName(App.Settings.Prop.Theme.GetFinal())}.xaml") };
-            Application.Current.Resources.MergedDictionaries[customThemeIndex] = dict;
+	public void ApplyTheme()
+	{
+		Voidstrap.Enums.Theme final = App.Settings.Prop.Theme.GetFinal();
+		ThemeType themeType = ((final != Voidstrap.Enums.Theme.Light) ? ThemeType.Dark : ThemeType.Light);
+		if (_lastAppliedTheme != themeType)
+		{
+			_lastAppliedTheme = themeType;
+			_themeService.SetTheme(themeType);
+			_themeService.SetSystemAccent();
+			string name = Enum.GetName(typeof(Voidstrap.Enums.Theme), final);
+			if (name != null)
+			{
+				Uri source = new Uri("pack://application:,,,/UI/Style/" + name + ".xaml");
+				ReplaceThemeDictionary(new ResourceDictionary
+				{
+					Source = source
+				});
+			}
+		}
+	}
 
-#if QA_BUILD
-            this.BorderBrush = System.Windows.Media.Brushes.Red;
-            this.BorderThickness = new Thickness(4);
-#endif
-        }
+	private void ReplaceThemeDictionary(ResourceDictionary newDict)
+	{
+		if (Application.Current != null)
+		{
+			Collection<ResourceDictionary> mergedDictionaries = Application.Current.Resources.MergedDictionaries;
+			ResourceDictionary resourceDictionary = mergedDictionaries.FirstOrDefault((ResourceDictionary rd) => rd.Source?.ToString().Contains("/UI/Style/") ?? false);
+			if (resourceDictionary != null)
+			{
+				mergedDictionaries.Remove(resourceDictionary);
+			}
+			mergedDictionaries.Add(newDict);
+		}
+	}
 
-        protected override void OnSourceInitialized(EventArgs e)
-        {
-            if (App.Settings.Prop.WPFSoftwareRender || App.LaunchSettings.NoGPUFlag.Active)
-            {
-                if (PresentationSource.FromVisual(this) is HwndSource hwndSource)
-                    hwndSource.CompositionTarget.RenderMode = RenderMode.SoftwareOnly;
-            }
+	protected override void OnSourceInitialized(EventArgs e)
+	{
+		base.OnSourceInitialized(e);
+		if ((App.Settings.Prop.WPFSoftwareRender || App.LaunchSettings.NoGPUFlag.Active) && PresentationSource.FromVisual(this) is HwndSource hwndSource)
+		{
+			hwndSource.CompositionTarget.RenderMode = RenderMode.SoftwareOnly;
+		}
+	}
 
-            base.OnSourceInitialized(e);
-        }
-    }
+	protected override void OnClosed(EventArgs e)
+	{
+		Dispose();
+		base.OnClosed(e);
+	}
+
+	public void Dispose()
+	{
+		if (!_disposed)
+		{
+			if (_themeService is IDisposable disposable)
+			{
+				disposable.Dispose();
+			}
+			_disposed = true;
+		}
+	}
 }

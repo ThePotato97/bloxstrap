@@ -1,10 +1,22 @@
-﻿namespace Bloxstrap.Enums
+using Voidstrap.Models.Attributes;
+
+namespace Voidstrap.Enums;
+
+public enum Theme
 {
-    public enum Theme
-    {
-        [EnumName(FromTranslation = "Common.SystemDefault")]
-        Default,
-        Light,
-        Dark
-    }
+	[EnumName(FromTranslation = "Common.SystemDefault")]
+	Default,
+	Dark,
+	Light,
+	Voidstrap,
+	UltraGray,
+	Berry,
+	Blue,
+	Cyan,
+	Green,
+	Orange,
+	Pink,
+	Purple,
+	Red,
+	Yellow
 }

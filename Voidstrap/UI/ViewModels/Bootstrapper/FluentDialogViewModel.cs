@@ -1,35 +1,29 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System;
 using System.Windows.Media;
+using Voidstrap.Enums;
+using Voidstrap.Extensions;
 using Wpf.Ui.Appearance;
 
-namespace Bloxstrap.UI.ViewModels.Bootstrapper
+namespace Voidstrap.UI.ViewModels.Bootstrapper;
+
+public class FluentDialogViewModel : BootstrapperDialogViewModel
 {
-    public class FluentDialogViewModel : BootstrapperDialogViewModel
-    {
-        public BackgroundType WindowBackdropType { get; set; } = BackgroundType.Mica;
+	public BackgroundType WindowBackdropType { get; set; } = BackgroundType.Mica;
 
-        public SolidColorBrush BackgroundColourBrush { get; set; } = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+	public SolidColorBrush BackgroundColourBrush { get; set; } = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
 
-        [Obsolete("Do not use this! This is for the designer only.", true)]
-        public FluentDialogViewModel() : base()
-        { }
+	[Obsolete("Do not use this! This is for the designer only.", true)]
+	public FluentDialogViewModel()
+	{
+	}
 
-        public FluentDialogViewModel(IBootstrapperDialog dialog, bool aero) : base(dialog)
-        {
-            const int alpha = 128;
-
-            WindowBackdropType = aero ? BackgroundType.Aero : BackgroundType.Mica;
-
-            if (aero)
-            {
-                BackgroundColourBrush = App.Settings.Prop.Theme.GetFinal() == Enums.Theme.Light ?
-                    new SolidColorBrush(Color.FromArgb(alpha, 225, 225, 225)) :
-                    new SolidColorBrush(Color.FromArgb(alpha, 30, 30, 30));
-            }
-        }
-    }
+	public FluentDialogViewModel(IBootstrapperDialog dialog, bool aero)
+		: base(dialog)
+	{
+		WindowBackdropType = (aero ? BackgroundType.Aero : BackgroundType.Mica);
+		if (aero)
+		{
+			BackgroundColourBrush = ((App.Settings.Prop.Theme.GetFinal() == Voidstrap.Enums.Theme.Light) ? new SolidColorBrush(Color.FromArgb(128, 225, 225, 225)) : new SolidColorBrush(Color.FromArgb(128, 30, 30, 30)));
+		}
+	}
 }

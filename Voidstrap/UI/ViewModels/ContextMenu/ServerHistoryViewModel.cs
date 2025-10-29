@@ -1,94 +1,254 @@
-﻿using System.Windows.Input;
-using Bloxstrap.Integrations;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
+using Voidstrap.Enums;
+using Voidstrap.Integrations;
+using Voidstrap.Models.Entities;
 
-namespace Bloxstrap.UI.ViewModels.ContextMenu
+namespace Voidstrap.UI.ViewModels.ContextMenu;
+
+internal class ServerHistoryViewModel : NotifyPropertyChangedViewModel, IDisposable
 {
-    internal class ServerHistoryViewModel : NotifyPropertyChangedViewModel
-    {
-        private readonly ActivityWatcher _activityWatcher;
+	private readonly ActivityWatcher _activityWatcher;
 
-        public List<ActivityData>? GameHistory { get; private set; }
+	private readonly EventHandler _onGameLeaveHandler;
 
-        public GenericTriState LoadState { get; private set; } = GenericTriState.Unknown;
+	private readonly string _historyFilePath = Path.Combine(Paths.Base, "ServerHistory.json");
 
-        public string Error { get; private set; } = String.Empty;
+	private const int MaxHistoryEntries = 30;
 
-        public ICommand CloseWindowCommand => new RelayCommand(RequestClose);
-        
-        public EventHandler? RequestCloseEvent;
+	public List<ActivityData> GameHistory { get; private set; } = new List<ActivityData>();
 
-        public ServerHistoryViewModel(ActivityWatcher activityWatcher)
-        {
-            _activityWatcher = activityWatcher;
+	public GenericTriState LoadState { get; private set; } = GenericTriState.Unknown;
 
-            _activityWatcher.OnGameLeave += (_, _) => LoadData();
+	public string Error { get; private set; } = string.Empty;
 
-            LoadData();
-        }
+	public ICommand CloseWindowCommand { get; }
 
-        private async void LoadData()
-        {
-            LoadState = GenericTriState.Unknown;
-            OnPropertyChanged(nameof(LoadState));
+	public ICommand CopyDeeplinkCommand { get; }
 
-            var entries = _activityWatcher.History.Where(x => x.UniverseDetails is null);
+	public ICommand LaunchDeeplinkCommand { get; }
 
-            if (entries.Any())
-            {
-                string universeIds = String.Join(',', entries.Select(x => x.UniverseId).Distinct());
+	public event EventHandler? RequestCloseEvent;
 
-                try
-                {
-                    await UniverseDetails.FetchBulk(universeIds);
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteException("ServerHistoryViewModel::LoadData", ex);
-                    
-                    Error = ex.Message;
-                    OnPropertyChanged(nameof(Error));
+	public ServerHistoryViewModel(ActivityWatcher activityWatcher)
+	{
+		_activityWatcher = activityWatcher ?? throw new ArgumentNullException("activityWatcher");
+		CloseWindowCommand = new RelayCommand(RequestClose);
+		CopyDeeplinkCommand = new RelayCommand<ActivityData>(CopyDeeplinkToClipboard);
+		LaunchDeeplinkCommand = new RelayCommand<ActivityData>(LaunchDeeplink);
+		_onGameLeaveHandler = delegate
+		{
+			LoadDataAsync();
+		};
+		_activityWatcher.OnGameLeave += _onGameLeaveHandler;
+		LoadHistoryFromFile();
+		LoadDataAsync();
+	}
 
-                    LoadState = GenericTriState.Failed;
-                    OnPropertyChanged(nameof(LoadState));
+	private void LoadHistoryFromFile()
+	{
+		try
+		{
+			if (File.Exists(_historyFilePath))
+			{
+				List<ActivityData> list = JsonSerializer.Deserialize<List<ActivityData>>(File.ReadAllText(_historyFilePath));
+				if (list != null)
+				{
+					MergeAndConsolidateHistory(list);
+					OnPropertyChanged("GameHistory");
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteException("ServerHistoryViewModel::LoadHistoryFromFile", ex);
+		}
+	}
 
-                    return;
-                }
+	private async void LoadDataAsync()
+	{
+		SetLoadingState();
+		List<ActivityData> history = _activityWatcher.History.ToList();
+		List<ActivityData> list = history.Where((ActivityData x) => x.UniverseDetails == null).ToList();
+		if (list.Any())
+		{
+			await TryLoadUniverseDetailsAsync(list);
+		}
+		MergeAndConsolidateHistory(history);
+		foreach (ActivityData item in GameHistory)
+		{
+			item.ComputeDisplayTimes();
+		}
+		OnPropertyChanged("GameHistory");
+		SaveHistoryToFile();
+		SetSuccessState();
+	}
 
-                foreach (var entry in entries)
-                    entry.UniverseDetails = UniverseDetails.LoadFromCache(entry.UniverseId);
-            }
+	private void MergeAndConsolidateHistory(IEnumerable<ActivityData> incoming)
+	{
+		Dictionary<string, ActivityData> dictionary = GameHistory.ToDictionary((ActivityData x) => $"{x.PlaceId}_{x.JobId}", (ActivityData x) => x);
+		foreach (ActivityData item2 in incoming)
+		{
+			string key = $"{item2.PlaceId}_{item2.JobId}";
+			if (dictionary.TryGetValue(key, out var value))
+			{
+				if (value.TimeJoined > item2.TimeJoined)
+				{
+					value.TimeJoined = item2.TimeJoined;
+				}
+				if (value.TimeLeft < item2.TimeLeft)
+				{
+					value.TimeLeft = item2.TimeLeft;
+				}
+				if (value.RootActivity == null && item2.RootActivity != null)
+				{
+					value.RootActivity = item2.RootActivity;
+				}
+				foreach (KeyValuePair<int, ActivityData.UserLog> playerLog in item2.PlayerLogs)
+				{
+					value.PlayerLogs[playerLog.Key] = playerLog.Value;
+				}
+				foreach (KeyValuePair<int, ActivityData.UserMessage> messageLog in item2.MessageLogs)
+				{
+					value.MessageLogs[messageLog.Key] = messageLog.Value;
+				}
+				if (value.UniverseDetails == null && item2.UniverseDetails != null)
+				{
+					value.UniverseDetails = item2.UniverseDetails;
+				}
+			}
+			else
+			{
+				dictionary[key] = item2;
+			}
+		}
+		HashSet<string> hashSet = new HashSet<string>();
+		foreach (ActivityData value2 in dictionary.Values)
+		{
+			if (value2.RootActivity != null)
+			{
+				if (value2.RootActivity.TimeLeft < value2.TimeLeft)
+				{
+					value2.RootActivity.TimeLeft = value2.TimeLeft;
+				}
+				string item = $"{value2.PlaceId}_{value2.JobId}";
+				if (!hashSet.Contains(item))
+				{
+					value2.RootActivity.JobId = value2.JobId;
+					hashSet.Add(item);
+				}
+				else
+				{
+					value2.RootActivity = null;
+				}
+			}
+		}
+		GameHistory = dictionary.Values.OrderByDescending((ActivityData x) => x.TimeJoined).Take(30).ToList();
+	}
 
-            GameHistory = new(_activityWatcher.History);
+	private void SaveHistoryToFile()
+	{
+		try
+		{
+			Directory.CreateDirectory(Paths.Base);
+			string contents = JsonSerializer.Serialize(GameHistory);
+			File.WriteAllText(_historyFilePath, contents);
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteException("ServerHistoryViewModel::SaveHistoryToFile", ex);
+		}
+	}
 
-            var consolidatedJobIds = new List<ActivityData>();
+	private void LaunchDeeplink(ActivityData data)
+	{
+		if (data == null)
+		{
+			return;
+		}
+		try
+		{
+			string inviteDeeplink = data.GetInviteDeeplink();
+			Process.Start(new ProcessStartInfo
+			{
+				FileName = inviteDeeplink,
+				UseShellExecute = true
+			});
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteException("ServerHistoryViewModel::LaunchDeeplink", ex);
+		}
+	}
 
-            // consolidate activity entries from in-universe teleports
-            // the time left of the latest activity gets moved to the root activity
-            // the job id of the latest public server activity gets moved to the root activity
-            foreach (var entry in _activityWatcher.History)
-            {
-                if (entry.RootActivity is not null)
-                {
-                    if (entry.RootActivity.TimeLeft < entry.TimeLeft)
-                        entry.RootActivity.TimeLeft = entry.TimeLeft;
+	private void CopyDeeplinkToClipboard(ActivityData data)
+	{
+		if (data == null)
+		{
+			return;
+		}
+		try
+		{
+			Clipboard.SetText(data.GetInviteDeeplink());
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteException("ServerHistoryViewModel::CopyDeeplinkToClipboard", ex);
+		}
+	}
 
-                    if (entry.ServerType == ServerType.Public && !consolidatedJobIds.Contains(entry))
-                    {
-                        entry.RootActivity.JobId = entry.JobId;
-                        consolidatedJobIds.Add(entry);
-                    }
+	private void SetLoadingState()
+	{
+		LoadState = GenericTriState.Unknown;
+		OnPropertyChanged("LoadState");
+	}
 
-                    GameHistory.Remove(entry);
-                }
-            }
+	private async Task TryLoadUniverseDetailsAsync(List<ActivityData> entries)
+	{
+		try
+		{
+			await UniverseDetails.FetchBulk(string.Join(',', entries.Select((ActivityData x) => x.UniverseId).Distinct()));
+			foreach (ActivityData entry in entries)
+			{
+				entry.UniverseDetails = UniverseDetails.LoadFromCache(entry.UniverseId);
+			}
+		}
+		catch (Exception ex)
+		{
+			HandleError(ex);
+		}
+	}
 
-            OnPropertyChanged(nameof(GameHistory));
+	private void HandleError(Exception ex)
+	{
+		App.Logger.WriteException("ServerHistoryViewModel::LoadData", ex);
+		Error = "Failed to load universe details: " + ex.Message;
+		OnPropertyChanged("Error");
+		LoadState = GenericTriState.Failed;
+		OnPropertyChanged("LoadState");
+	}
 
-            LoadState = GenericTriState.Successful;
-            OnPropertyChanged(nameof(LoadState));
-        }
+	private void SetSuccessState()
+	{
+		LoadState = GenericTriState.Successful;
+		OnPropertyChanged("LoadState");
+	}
 
-        private void RequestClose() => RequestCloseEvent?.Invoke(this, EventArgs.Empty);
-    }
+	private void RequestClose()
+	{
+		this.RequestCloseEvent?.Invoke(this, EventArgs.Empty);
+	}
+
+	public void Dispose()
+	{
+		_activityWatcher.OnGameLeave -= _onGameLeaveHandler;
+	}
 }

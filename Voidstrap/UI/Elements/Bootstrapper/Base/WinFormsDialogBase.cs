@@ -1,159 +1,211 @@
-﻿using System.Windows.Forms;
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
 using System.Windows.Shell;
+using Voidstrap.Extensions;
+using Voidstrap.UI.Utility;
 
-using Bloxstrap.UI.Utility;
+namespace Voidstrap.UI.Elements.Bootstrapper.Base;
 
-namespace Bloxstrap.UI.Elements.Bootstrapper.Base
+public class WinFormsDialogBase : Form, IBootstrapperDialog
 {
-    public class WinFormsDialogBase : Form, IBootstrapperDialog
-    {
-        public const int TaskbarProgressMaximum = 100;
+	public const int TaskbarProgressMaximum = 100;
 
-        public Bloxstrap.Bootstrapper? Bootstrapper { get; set; }
+	private bool _isClosing;
 
-        private bool _isClosing;
+	public Voidstrap.Bootstrapper? Bootstrapper { get; set; }
 
-        #region UI Elements
-        protected virtual string _message { get; set; } = "Please wait...";
-        protected virtual ProgressBarStyle _progressStyle { get; set; }
-        protected virtual int _progressValue { get; set; }
-        protected virtual int _progressMaximum { get; set; }
-        protected virtual TaskbarItemProgressState _taskbarProgressState { get; set; }
-        protected virtual double _taskbarProgressValue { get; set; }
-        protected virtual bool _cancelEnabled { get; set; }
+	protected virtual string _message { get; set; } = "Please wait...";
 
-        public string Message
-        {
-            get => _message;
-            set
-            {
-                if (InvokeRequired)
-                    Invoke(() => _message = value);
-                else
-                    _message = value;
-            }
-        }
+	protected virtual ProgressBarStyle _progressStyle { get; set; }
 
-        public ProgressBarStyle ProgressStyle
-        {
-            get => _progressStyle;
-            set
-            {
-                if (InvokeRequired)
-                    Invoke(() => _progressStyle = value);
-                else
-                    _progressStyle = value;
-            }
-        }
+	protected virtual int _progressValue { get; set; }
 
-        public int ProgressMaximum
-        {
-            get => _progressMaximum;
-            set
-            {
-                if (InvokeRequired)
-                    Invoke(() => _progressMaximum = value);
-                else
-                    _progressMaximum = value;
-            }
-        }
+	protected virtual int _progressMaximum { get; set; }
 
-        public int ProgressValue
-        {
-            get => _progressValue;
-            set
-            {
-                if (InvokeRequired)
-                    Invoke(() => _progressValue = value);
-                else
-                    _progressValue = value;
-            }
-        }
+	protected virtual TaskbarItemProgressState _taskbarProgressState { get; set; }
 
-        public TaskbarItemProgressState TaskbarProgressState
-        {
-            get => _taskbarProgressState;
-            set
-            {
-                _taskbarProgressState = value;
-                TaskbarProgress.SetProgressState(Process.GetCurrentProcess().MainWindowHandle, value);
-            }
-        }
+	protected virtual double _taskbarProgressValue { get; set; }
 
-        public double TaskbarProgressValue
-        {
-            get => _taskbarProgressValue;
-            set
-            {
-                _taskbarProgressValue = value;
-                TaskbarProgress.SetProgressValue(Process.GetCurrentProcess().MainWindowHandle, (int)value, TaskbarProgressMaximum);
-            }
-        }
+	protected virtual bool _cancelEnabled { get; set; }
 
-        public bool CancelEnabled
-        {
-            get => _cancelEnabled;
-            set
-            {
-                if (InvokeRequired)
-                    Invoke(() => _cancelEnabled = value);
-                else
-                    _cancelEnabled = value;
-            }
-        }
-        #endregion
+	public string Message
+	{
+		get
+		{
+			return _message;
+		}
+		set
+		{
+			if (base.InvokeRequired)
+			{
+				Invoke(() => _message = value);
+			}
+			else
+			{
+				_message = value;
+			}
+		}
+	}
 
-        public void ScaleWindow()
-        {
-            Size = MinimumSize = MaximumSize = WindowScaling.GetScaledSize(Size);
+	public ProgressBarStyle ProgressStyle
+	{
+		get
+		{
+			return _progressStyle;
+		}
+		set
+		{
+			if (base.InvokeRequired)
+			{
+				Invoke(() => _progressStyle = value);
+			}
+			else
+			{
+				_progressStyle = value;
+			}
+		}
+	}
 
-            foreach (Control control in Controls)
-            {
-                control.Size = WindowScaling.GetScaledSize(control.Size);
-                control.Location = WindowScaling.GetScaledPoint(control.Location);
-                control.Padding = WindowScaling.GetScaledPadding(control.Padding);
-            }
-        }
+	public int ProgressMaximum
+	{
+		get
+		{
+			return _progressMaximum;
+		}
+		set
+		{
+			if (base.InvokeRequired)
+			{
+				Invoke(() => _progressMaximum = value);
+			}
+			else
+			{
+				_progressMaximum = value;
+			}
+		}
+	}
 
-        public void SetupDialog()
-        {
-            Text = App.Settings.Prop.BootstrapperTitle;
-            Icon = App.Settings.Prop.BootstrapperIcon.GetIcon();
+	public int ProgressValue
+	{
+		get
+		{
+			return _progressValue;
+		}
+		set
+		{
+			if (base.InvokeRequired)
+			{
+				Invoke(() => _progressValue = value);
+			}
+			else
+			{
+				_progressValue = value;
+			}
+		}
+	}
 
-            if (Locale.RightToLeft)
-            {
-                this.RightToLeft = RightToLeft.Yes;
-                this.RightToLeftLayout = true;
-            }
-        }
+	public TaskbarItemProgressState TaskbarProgressState
+	{
+		get
+		{
+			return _taskbarProgressState;
+		}
+		set
+		{
+			_taskbarProgressState = value;
+			TaskbarProgress.SetProgressState(Process.GetCurrentProcess().MainWindowHandle, value);
+		}
+	}
 
-        #region WinForms event handlers
-        public void ButtonCancel_Click(object? sender, EventArgs e) => Close();
+	public double TaskbarProgressValue
+	{
+		get
+		{
+			return _taskbarProgressValue;
+		}
+		set
+		{
+			_taskbarProgressValue = value;
+			TaskbarProgress.SetProgressValue(Process.GetCurrentProcess().MainWindowHandle, (int)value, 100);
+		}
+	}
 
-        public void Dialog_FormClosing(object sender, FormClosingEventArgs e)
-        {
-            if (!_isClosing)
-                Bootstrapper?.Cancel();
-        }
-        #endregion
+	public bool CancelEnabled
+	{
+		get
+		{
+			return _cancelEnabled;
+		}
+		set
+		{
+			if (base.InvokeRequired)
+			{
+				Invoke(() => _cancelEnabled = value);
+			}
+			else
+			{
+				_cancelEnabled = value;
+			}
+		}
+	}
 
-        #region IBootstrapperDialog Methods
-        public void ShowBootstrapper() => ShowDialog();
+	public void ScaleWindow()
+	{
+		Size size = (MaximumSize = WindowScaling.GetScaledSize(base.Size));
+		Size size2 = (MinimumSize = size);
+		base.Size = size2;
+		foreach (Control control in base.Controls)
+		{
+			control.Size = WindowScaling.GetScaledSize(control.Size);
+			control.Location = WindowScaling.GetScaledPoint(control.Location);
+			control.Padding = WindowScaling.GetScaledPadding(control.Padding);
+		}
+	}
 
-        public virtual void CloseBootstrapper()
-        {
-            if (InvokeRequired)
-            {
-                Invoke(CloseBootstrapper);
-            }
-            else
-            {
-                _isClosing = true;
-                Close();
-            }
-        }
+	public void SetupDialog()
+	{
+		Text = App.Settings.Prop.BootstrapperTitle;
+		base.Icon = App.Settings.Prop.BootstrapperIcon.GetIcon();
+		if (Locale.RightToLeft)
+		{
+			RightToLeft = RightToLeft.Yes;
+			RightToLeftLayout = true;
+		}
+	}
 
-        public virtual void ShowSuccess(string message, Action? callback) => BaseFunctions.ShowSuccess(message, callback);
-        #endregion
-    }
+	public void ButtonCancel_Click(object? sender, EventArgs e)
+	{
+		Close();
+	}
+
+	public void Dialog_FormClosing(object sender, FormClosingEventArgs e)
+	{
+		if (!_isClosing)
+		{
+			Bootstrapper?.Cancel();
+		}
+	}
+
+	public void ShowBootstrapper()
+	{
+		ShowDialog();
+	}
+
+	public virtual void CloseBootstrapper()
+	{
+		if (base.InvokeRequired)
+		{
+			Invoke(CloseBootstrapper);
+			return;
+		}
+		_isClosing = true;
+		Close();
+	}
+
+	public virtual void ShowSuccess(string message, Action? callback)
+	{
+		BaseFunctions.ShowSuccess(message, callback);
+	}
 }

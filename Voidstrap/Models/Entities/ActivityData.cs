@@ -1,158 +1,197 @@
-﻿using System.Web;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web;
 using System.Windows;
 using System.Windows.Input;
-using Bloxstrap.AppData;
-using Bloxstrap.Models.APIs;
 using CommunityToolkit.Mvvm.Input;
+using Voidstrap.AppData;
+using Voidstrap.Enums;
+using Voidstrap.Exceptions;
+using Voidstrap.Extensions;
+using Voidstrap.Models.APIs;
+using Voidstrap.Resources;
+using Voidstrap.UI;
+using Voidstrap.Utility;
 
-namespace Bloxstrap.Models.Entities
+namespace Voidstrap.Models.Entities;
+
+public class ActivityData
 {
-    public class ActivityData
-    {
-        private long _universeId = 0;
+	public class UserLog
+	{
+		public string UserId { get; set; } = "Unknown";
 
-        /// <summary>
-        /// If the current activity stems from an in-universe teleport, then this will be
-        /// set to the activity that corresponds to the initial game join
-        /// </summary>
-        public ActivityData? RootActivity;
+		public string Username { get; set; } = "Unknown";
 
-        public long UniverseId
-        {
-            get => _universeId;
-            set
-            {
-                _universeId = value;
-                UniverseDetails.LoadFromCache(value);
-            }
-        }
+		public string Type { get; set; } = "Unknown";
 
-        public long PlaceId { get; set; } = 0;
+		public DateTime Time { get; set; } = DateTime.Now;
+	}
 
-        public string JobId { get; set; } = string.Empty;
+	public class UserMessage
+	{
+		public string Message { get; set; } = "Unknown";
 
-        /// <summary>
-        /// This will be empty unless the server joined is a private server
-        /// </summary>
-        public string AccessCode { get; set; } = string.Empty;
-        
-        public long UserId { get; set; } = 0;
+		public DateTime Time { get; set; } = DateTime.Now;
+	}
 
-        public string MachineAddress { get; set; } = string.Empty;
+	private long _universeId;
 
-        public bool MachineAddressValid => !string.IsNullOrEmpty(MachineAddress) && !MachineAddress.StartsWith("10.");
+	public ActivityData? RootActivity;
 
-        public bool IsTeleport { get; set; } = false;
+	private SemaphoreSlim serverQuerySemaphore = new SemaphoreSlim(1, 1);
 
-        public ServerType ServerType { get; set; } = ServerType.Public;
+	public long UniverseId
+	{
+		get
+		{
+			return _universeId;
+		}
+		set
+		{
+			_universeId = value;
+			Voidstrap.Models.Entities.UniverseDetails.LoadFromCache(value);
+		}
+	}
 
-        public DateTime TimeJoined { get; set; }
+	public string DisplayTimeJoined { get; private set; } = "Unknown";
 
-        public DateTime? TimeLeft { get; set; }
+	public string DisplayTimeLeft { get; private set; } = "Unknown";
 
-        // everything below here is optional strictly for bloxstraprpc, discord rich presence, or game history
+	public string ServerStatus { get; private set; } = "Offline";
 
-        /// <summary>
-        /// This is intended only for other people to use, i.e. context menu invite link, rich presence joining
-        /// </summary>
-        public string RPCLaunchData { get; set; } = string.Empty;
+	public long PlaceId { get; set; }
 
-        public UniverseDetails? UniverseDetails { get; set; }
+	public string JobId { get; set; } = string.Empty;
 
-        public string GameHistoryDescription
-        {
-            get
-            {
-                string desc = string.Format(
-                    "{0} • {1} {2} {3}", 
-                    UniverseDetails?.Data.Creator.Name,
-                    TimeJoined.ToString("t"), 
-                    Locale.CurrentCulture.Name.StartsWith("ja") ? '~' : '-',
-                    TimeLeft?.ToString("t")
-                );
+	public string AccessCode { get; set; } = string.Empty;
 
-                if (ServerType != ServerType.Public)
-                    desc += " • " + ServerType.ToTranslatedString();
+	public long UserId { get; set; }
 
-                return desc;
-            }
-        }
+	public string MachineAddress { get; set; } = string.Empty;
 
-        public ICommand RejoinServerCommand => new RelayCommand(RejoinServer);
+	public bool MachineAddressValid
+	{
+		get
+		{
+			if (!string.IsNullOrEmpty(MachineAddress))
+			{
+				return !MachineAddress.StartsWith("10.");
+			}
+			return false;
+		}
+	}
 
-        private SemaphoreSlim serverQuerySemaphore = new(1, 1);
+	public bool IsTeleport { get; set; }
 
-        public string GetInviteDeeplink(bool launchData = true)
-        {
-            string deeplink = $"roblox://experiences/start?placeId={PlaceId}";
+	public ServerType ServerType { get; set; }
 
-            if (ServerType == ServerType.Private)
-                deeplink += "&accessCode=" + AccessCode;
-            else
-                deeplink += "&gameInstanceId=" + JobId;
+	public DateTime TimeJoined { get; set; }
 
-            if (launchData && !string.IsNullOrEmpty(RPCLaunchData))
-                deeplink += "&launchData=" + HttpUtility.UrlEncode(RPCLaunchData);
+	public DateTime? TimeLeft { get; set; }
 
-            return deeplink;
-        }
+	public string RPCLaunchData { get; set; } = string.Empty;
 
-        public async Task<string?> QueryServerLocation()
-        {
-            const string LOG_IDENT = "ActivityData::QueryServerLocation";
+	public UniverseDetails? UniverseDetails { get; set; }
 
-            if (!MachineAddressValid)
-                throw new InvalidOperationException($"Machine address is invalid ({MachineAddress})");
+	public string GameHistoryDescription
+	{
+		get
+		{
+			string text = string.Format("{0} • {1} {2} {3}", UniverseDetails?.Data.Creator.Name ?? "Unknown", TimeJoined.ToString("t"), Locale.CurrentCulture.Name.StartsWith("ja") ? '~' : '-', TimeLeft?.ToString("t") ?? "?");
+			if (ServerType != ServerType.Public)
+			{
+				text = text + " • " + ServerType.ToTranslatedString();
+			}
+			return text;
+		}
+	}
 
-            await serverQuerySemaphore.WaitAsync();
+	public ICommand RejoinServerCommand => new RelayCommand(RejoinServer);
 
-            if (GlobalCache.ServerLocation.TryGetValue(MachineAddress, out string? location))
-            {
-                serverQuerySemaphore.Release();
-                return location;
-            }
+	public Dictionary<int, UserLog> PlayerLogs { get; internal set; } = new Dictionary<int, UserLog>();
 
-            try
-            {
-                var ipInfo = await Http.GetJson<IPInfoResponse>($"https://ipinfo.io/{MachineAddress}/json");
+	public Dictionary<int, UserMessage> MessageLogs { get; internal set; } = new Dictionary<int, UserMessage>();
 
-                if (string.IsNullOrEmpty(ipInfo.City))
-                    throw new InvalidHTTPResponseException("Reported city was blank");
+	public void ComputeDisplayTimes()
+	{
+		DisplayTimeJoined = ((TimeJoined != default(DateTime)) ? TimeJoined.ToString("yyyy-MM-dd HH:mm:ss") : "Unknown");
+		bool flag = !TimeLeft.HasValue || (DateTime.Now - TimeLeft.Value).TotalHours < 24.0;
+		DisplayTimeLeft = (TimeLeft.HasValue ? TimeLeft.Value.ToString("yyyy-MM-dd HH:mm:ss") : "Still Online");
+		ServerStatus = (flag ? "Online" : "Offline");
+	}
 
-                if (ipInfo.City == ipInfo.Region)
-                    location = $"{ipInfo.Region}, {ipInfo.Country}";
-                else
-                    location = $"{ipInfo.City}, {ipInfo.Region}, {ipInfo.Country}";
+	public string GetInviteDeeplink(bool launchData = true)
+	{
+		string text = $"https://www.roblox.com/games/start?placeId={PlaceId}";
+		text = ((ServerType != ServerType.Private) ? (text + "&gameInstanceId=" + JobId) : (text + "&accessCode=" + AccessCode));
+		if (launchData && !string.IsNullOrEmpty(RPCLaunchData))
+		{
+			text = text + "&launchData=" + HttpUtility.UrlEncode(RPCLaunchData);
+		}
+		return text;
+	}
 
-                GlobalCache.ServerLocation[MachineAddress] = location;
-                serverQuerySemaphore.Release();
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Failed to get server location for {MachineAddress}");
-                App.Logger.WriteException(LOG_IDENT, ex);
+	public async Task<string?> QueryServerLocation()
+	{
+		if (!MachineAddressValid)
+		{
+			throw new InvalidOperationException("Machine address is invalid (" + MachineAddress + ")");
+		}
+		await serverQuerySemaphore.WaitAsync();
+		if (GlobalCache.ServerLocation.TryGetValue(MachineAddress, out string value))
+		{
+			serverQuerySemaphore.Release();
+			return value;
+		}
+		string location = null;
+		try
+		{
+			IPInfoResponse iPInfoResponse = await Http.GetJson<IPInfoResponse>("https://ipinfo.io/" + MachineAddress + "/json");
+			if (string.IsNullOrEmpty(iPInfoResponse.Country))
+			{
+				throw new InvalidHTTPResponseException("Reported country was blank");
+			}
+			string text = CountryCodeToFlagEmoji(iPInfoResponse.Country);
+			location = (string.IsNullOrEmpty(iPInfoResponse.City) ? (iPInfoResponse.Country + " " + text) : ((!(iPInfoResponse.City == iPInfoResponse.Region)) ? $"{iPInfoResponse.City}, {iPInfoResponse.Region}, {text}" : (iPInfoResponse.Region + ", " + text)));
+			GlobalCache.ServerLocation[MachineAddress] = location;
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("ActivityData::QueryServerLocation", "Failed to get server location for " + MachineAddress);
+			App.Logger.WriteException("ActivityData::QueryServerLocation", ex);
+			GlobalCache.ServerLocation[MachineAddress] = location;
+			Frontend.ShowConnectivityDialog(string.Format(Strings.Dialog_Connectivity_UnableToConnect, "ipinfo.io"), Strings.ActivityWatcher_LocationQueryFailed, MessageBoxImage.Exclamation, ex);
+		}
+		finally
+		{
+			serverQuerySemaphore.Release();
+		}
+		return location;
+	}
 
-                GlobalCache.ServerLocation[MachineAddress] = location;
-                serverQuerySemaphore.Release();
+	private static string CountryCodeToFlagEmoji(string countryCode)
+	{
+		if (string.IsNullOrWhiteSpace(countryCode) || countryCode.Length != 2)
+		{
+			return string.Empty;
+		}
+		int offset = 127397;
+		return string.Concat(from c in countryCode.ToUpper()
+			select char.ConvertFromUtf32(c + offset));
+	}
 
-                Frontend.ShowConnectivityDialog(
-                    string.Format(Strings.Dialog_Connectivity_UnableToConnect, "ipinfo.io"),
-                    Strings.ActivityWatcher_LocationQueryFailed,
-                    MessageBoxImage.Warning,
-                    ex
-                );
-            }
+	public override string ToString()
+	{
+		return $"{PlaceId}/{JobId}";
+	}
 
-            return location;
-        }
-
-        public override string ToString() => $"{PlaceId}/{JobId}";
-
-        private void RejoinServer()
-        {
-            string playerPath = new RobloxPlayerData().ExecutablePath;
-
-            Process.Start(playerPath, GetInviteDeeplink(false));
-        }
-    }
+	private void RejoinServer()
+	{
+		Process.Start(new RobloxPlayerData().ExecutablePath, GetInviteDeeplink(launchData: false));
+	}
 }

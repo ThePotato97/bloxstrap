@@ -1,13 +1,11 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System;
 
-namespace Bloxstrap.Exceptions
+namespace Voidstrap.Exceptions;
+
+internal class InvalidHTTPResponseException : Exception
 {
-    internal class InvalidHTTPResponseException : Exception
-    {
-        public InvalidHTTPResponseException(string message) : base(message) { }
-    }
+	public InvalidHTTPResponseException(string message)
+		: base(message)
+	{
+	}
 }

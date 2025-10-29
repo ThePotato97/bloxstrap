@@ -1,12 +1,17 @@
-﻿namespace Bloxstrap.Enums.FlagPresets
+using Voidstrap.Models.Attributes;
+
+namespace Voidstrap.Enums.FlagPresets;
+
+public enum TextureQuality
 {
-    public enum TextureQuality
-    {
-        [EnumName(FromTranslation = "Common.Automatic")]
-        Default,
-        Level0,
-        Level1,
-        Level2,
-        Level3
-    }
+	[EnumName(FromTranslation = "Default")]
+	Default,
+	[EnumName(StaticName = "Lowest")]
+	Lowest,
+	[EnumName(StaticName = "Low")]
+	Low,
+	[EnumName(StaticName = "Medium")]
+	Medium,
+	[EnumName(StaticName = "High")]
+	High
 }

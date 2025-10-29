@@ -1,47 +1,53 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+namespace Voidstrap.Models.SettingTasks.Base;
 
-namespace Bloxstrap.Models.SettingTasks.Base
+public abstract class BoolBaseTask : BaseTask
 {
-    public abstract class BoolBaseTask : BaseTask
-    {
-        private bool _originalState;
+	private bool _originalState;
 
-        private bool _newState;
+	private bool _newState;
 
-        public virtual bool OriginalState
-        {
-            get => _originalState;
+	public virtual bool OriginalState
+	{
+		get
+		{
+			return _originalState;
+		}
+		set
+		{
+			_originalState = value;
+			_newState = value;
+		}
+	}
 
-            set
-            {
-                _originalState = value;
-                _newState = value;
-            }
-        }
+	public virtual bool NewState
+	{
+		get
+		{
+			return _newState;
+		}
+		set
+		{
+			_newState = value;
+			if (Changed)
+			{
+				App.PendingSettingTasks[base.Name] = this;
+			}
+			else
+			{
+				App.PendingSettingTasks.Remove(base.Name);
+			}
+		}
+	}
 
-        public virtual bool NewState
-        {
-            get => _newState;
+	public override bool Changed => _newState != OriginalState;
 
-            set
-            {
-                _newState = value;
-                
-                if (Changed)
-                    App.PendingSettingTasks[Name] = this;
-                else
-                    App.PendingSettingTasks.Remove(Name);
-            }
-        }
+	public BoolBaseTask(string prefix, string name)
+		: base(prefix, name)
+	{
+	}
 
-        public override bool Changed => _newState != OriginalState;
-
-        public BoolBaseTask(string prefix, string name) : base(prefix, name) { }
-
-        public BoolBaseTask(string name) : base(name) { }
-    }
+	public BoolBaseTask(string name)
+		: base(name)
+	{
+	}
 }

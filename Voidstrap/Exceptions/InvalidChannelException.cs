@@ -1,10 +1,14 @@
-﻿namespace Bloxstrap.Exceptions
-{
-    public class InvalidChannelException : Exception
-    {
-        public HttpStatusCode? StatusCode;
+using System;
+using System.Net;
 
-        public InvalidChannelException(HttpStatusCode? statusCode) : base()
-            => StatusCode = statusCode;
-    }
+namespace Voidstrap.Exceptions;
+
+public class InvalidChannelException : Exception
+{
+	public HttpStatusCode? StatusCode;
+
+	public InvalidChannelException(HttpStatusCode? statusCode)
+	{
+		StatusCode = statusCode;
+	}
 }

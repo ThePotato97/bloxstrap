@@ -1,8 +1,7 @@
-﻿namespace Bloxstrap.Enums
+namespace Voidstrap.Enums;
+
+public enum CustomThemeTemplate
 {
-    public enum CustomThemeTemplate
-    {
-        Blank,
-        Simple
-    }
+	Blank,
+	Simple
 }

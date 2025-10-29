@@ -1,8 +1,10 @@
-﻿namespace Bloxstrap.Models.APIs.Roblox
+using System;
+using System.Text.Json.Serialization;
+
+namespace Voidstrap.Models.APIs.Roblox;
+
+internal class ThumbnailBatchResponse
 {
-    internal class ThumbnailBatchResponse
-    {
-        [JsonPropertyName("data")]
-        public ThumbnailResponse[] Data { get; set; } = Array.Empty<ThumbnailResponse>();
-    }
+	[JsonPropertyName("data")]
+	public ThumbnailResponse[] Data { get; set; } = Array.Empty<ThumbnailResponse>();
 }

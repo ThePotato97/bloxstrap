@@ -1,42 +1,52 @@
-﻿using Bloxstrap.Models.RobloxApi;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Voidstrap.Exceptions;
+using Voidstrap.Models.APIs.Roblox;
+using Voidstrap.Models.RobloxApi;
+using Voidstrap.Utility;
 
-namespace Bloxstrap.Models.Entities
+namespace Voidstrap.Models.Entities;
+
+public class UserDetails
 {
-    public class UserDetails
-    {
-        private static List<UserDetails> _cache { get; set; } = new();
+	private static readonly List<UserDetails> _cache = new List<UserDetails>();
 
-        public GetUserResponse Data { get; set; } = null!;
+	private static readonly object _cacheLock = new object();
 
-        public ThumbnailResponse Thumbnail { get; set; } = null!;
+	public GetUserResponse Data { get; private set; }
 
-        public static async Task<UserDetails> Fetch(long id)
-        {
-            var cacheQuery = _cache.Where(x => x.Data?.Id == id);
+	public ThumbnailResponse Thumbnail { get; private set; }
 
-            if (cacheQuery.Any())
-                return cacheQuery.First();
-
-            var userResponse = await Http.GetJson<GetUserResponse>($"https://users.roblox.com/v1/users/{id}");
-
-            if (userResponse is null)
-                throw new InvalidHTTPResponseException("Roblox API for User Details returned invalid data");
-
-            // we can remove '-headshot' from the url if we want a full avatar picture
-            var thumbnailResponse = await Http.GetJson<ApiArrayResponse<ThumbnailResponse>>($"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={id}&size=180x180&format=Png&isCircular=false");
-
-            if (thumbnailResponse is null || !thumbnailResponse.Data.Any())
-                throw new InvalidHTTPResponseException("Roblox API for Thumbnails returned invalid data");
-
-            var details = new UserDetails
-            {
-                Data = userResponse,
-                Thumbnail = thumbnailResponse.Data.First()
-            };
-
-            _cache.Add(details);
-
-            return details;
-        }
-    }
+	public static async Task<UserDetails> Fetch(long id)
+	{
+		lock (_cacheLock)
+		{
+			UserDetails userDetails = _cache.FirstOrDefault(delegate(UserDetails x)
+			{
+				GetUserResponse data = x.Data;
+				return data != null && data.Id == id;
+			});
+			if (userDetails != null)
+			{
+				return userDetails;
+			}
+		}
+		GetUserResponse userResponse = (await Http.GetJson<GetUserResponse>($"https://users.roblox.com/v1/users/{id}")) ?? throw new InvalidHTTPResponseException($"Failed to fetch user details for ID {id}");
+		ApiArrayResponse<ThumbnailResponse> apiArrayResponse = await Http.GetJson<ApiArrayResponse<ThumbnailResponse>>($"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={id}&size=180x180&format=Png&isCircular=false");
+		if (apiArrayResponse?.Data == null || !apiArrayResponse.Data.Any())
+		{
+			throw new InvalidHTTPResponseException($"Failed to fetch avatar thumbnail for ID {id}");
+		}
+		UserDetails userDetails2 = new UserDetails
+		{
+			Data = userResponse,
+			Thumbnail = apiArrayResponse.Data.First()
+		};
+		lock (_cacheLock)
+		{
+			_cache.Add(userDetails2);
+		}
+		return userDetails2;
+	}
 }

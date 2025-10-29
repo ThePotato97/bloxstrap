@@ -1,9 +1,12 @@
-﻿namespace Bloxstrap.Models
+namespace Voidstrap.Models;
+
+public class FastFlag
 {
-    public class FastFlag
-    {
-        // public bool Enabled { get; set; }
-        public string Name { get; set; } = null!;
-        public string Value { get; set; } = null!;
-    }
+	public bool Enabled { get; set; }
+
+	public string Preset { get; set; }
+
+	public string Name { get; set; }
+
+	public string Value { get; set; }
 }

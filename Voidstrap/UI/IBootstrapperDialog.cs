@@ -1,22 +1,30 @@
-﻿using System.Windows.Forms;
+using System;
+using System.Windows.Forms;
 using System.Windows.Shell;
 
-namespace Bloxstrap.UI
+namespace Voidstrap.UI;
+
+public interface IBootstrapperDialog
 {
-    public interface IBootstrapperDialog
-    {
-        public Bootstrapper? Bootstrapper { get; set; }
+	Bootstrapper? Bootstrapper { get; set; }
 
-        string Message { get; set; }
-        ProgressBarStyle ProgressStyle { get; set; }
-        int ProgressValue { get; set; }
-        int ProgressMaximum { get; set; }
-        TaskbarItemProgressState TaskbarProgressState { get; set; }
-        double TaskbarProgressValue { get; set; }
-        bool CancelEnabled { get; set; }
+	string Message { get; set; }
 
-        void ShowBootstrapper();
-        void CloseBootstrapper();
-        void ShowSuccess(string message, Action? callback = null);
-    }
+	ProgressBarStyle ProgressStyle { get; set; }
+
+	int ProgressValue { get; set; }
+
+	int ProgressMaximum { get; set; }
+
+	TaskbarItemProgressState TaskbarProgressState { get; set; }
+
+	double TaskbarProgressValue { get; set; }
+
+	bool CancelEnabled { get; set; }
+
+	void ShowBootstrapper();
+
+	void CloseBootstrapper();
+
+	void ShowSuccess(string message, Action? callback = null);
 }

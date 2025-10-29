@@ -1,90 +1,98 @@
-﻿using System.Runtime.InteropServices;
+using System;
+using System.Runtime.InteropServices;
 using System.Windows.Shell;
 
-namespace Bloxstrap.UI.Utility
+namespace Voidstrap.UI.Utility;
+
+internal static class TaskbarProgress
 {
-    // Modified from https://github.com/PowerShell/PSReadLine/blob/e9122d38e932614393ff61faf57d6518990d7226/PSReadLine/PlatformWindows.cs#L704
-    internal static class TaskbarProgress
-    {
-        private enum TaskbarStates
-        {
-            NoProgress = 0,
-            Indeterminate = 0x1,
-            Normal = 0x2,
-            Error = 0x4,
-            Paused = 0x8,
-        }
+	private enum TaskbarStates
+	{
+		NoProgress = 0,
+		Indeterminate = 1,
+		Normal = 2,
+		Error = 4,
+		Paused = 8
+	}
 
-        [ComImport()]
-        [Guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf")]
-        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface ITaskbarList3
-        {
-            // ITaskbarList
-            [PreserveSig]
-            int HrInit();
+	[ComImport]
+	[Guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf")]
+	[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+	private interface ITaskbarList3
+	{
+		void HrInit();
 
-            [PreserveSig]
-            int AddTab(IntPtr hwnd);
+		void AddTab(nint hwnd);
 
-            [PreserveSig]
-            int DeleteTab(IntPtr hwnd);
+		void DeleteTab(nint hwnd);
 
-            [PreserveSig]
-            int ActivateTab(IntPtr hwnd);
+		void ActivateTab(nint hwnd);
 
-            [PreserveSig]
-            int SetActiveAlt(IntPtr hwnd);
+		void SetActiveAlt(nint hwnd);
 
-            // ITaskbarList2
-            [PreserveSig]
-            int MarkFullscreenWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fFullscreen);
+		void MarkFullscreenWindow(nint hwnd, [MarshalAs(UnmanagedType.Bool)] bool fFullscreen);
 
-            // ITaskbarList3
-            [PreserveSig]
-            int SetProgressValue(IntPtr hwnd, UInt64 ullCompleted, UInt64 ullTotal);
+		void SetProgressValue(nint hwnd, ulong ullCompleted, ulong ullTotal);
 
-            [PreserveSig]
-            int SetProgressState(IntPtr hwnd, TaskbarStates state);
+		void SetProgressState(nint hwnd, TaskbarStates state);
+	}
 
-            // N.B. for copy/pasters: we've left out the rest of the ITaskbarList3 methods...
-        }
+	[ComImport]
+	[Guid("56fdf344-fd6d-11d0-958a-006097c9a090")]
+	[ClassInterface(ClassInterfaceType.None)]
+	private class TaskbarInstance
+	{
+	}
 
-        [ComImport()]
-        [Guid("56fdf344-fd6d-11d0-958a-006097c9a090")]
-        [ClassInterface(ClassInterfaceType.None)]
-        private class TaskbarInstance
-        {
-        }
+	private static readonly object _lock = new object();
 
-        private static Lazy<ITaskbarList3> _taskbarInstance = new Lazy<ITaskbarList3>(() => (ITaskbarList3)new TaskbarInstance());
+	private static ITaskbarList3? _taskbar;
 
-        private static TaskbarStates ConvertEnum(TaskbarItemProgressState state)
-        {
-            return state switch
-            {
-                TaskbarItemProgressState.None => TaskbarStates.NoProgress,
-                TaskbarItemProgressState.Indeterminate => TaskbarStates.Indeterminate,
-                TaskbarItemProgressState.Normal => TaskbarStates.Normal,
-                TaskbarItemProgressState.Error => TaskbarStates.Error,
-                TaskbarItemProgressState.Paused => TaskbarStates.Paused,
-                _ => throw new Exception($"Unrecognised TaskbarItemProgressState: {state}")
-            };
-        }
+	private static ITaskbarList3 GetTaskbar()
+	{
+		lock (_lock)
+		{
+			if (_taskbar == null)
+			{
+				_taskbar = (ITaskbarList3)new TaskbarInstance();
+				_taskbar.HrInit();
+			}
+			return _taskbar;
+		}
+	}
 
-        private static int SetProgressState(IntPtr windowHandle, TaskbarStates taskbarState)
-        {
-            return _taskbarInstance.Value.SetProgressState(windowHandle, taskbarState);
-        }
+	private static TaskbarStates ConvertEnum(TaskbarItemProgressState state)
+	{
+		return state switch
+		{
+			TaskbarItemProgressState.None => TaskbarStates.NoProgress, 
+			TaskbarItemProgressState.Indeterminate => TaskbarStates.Indeterminate, 
+			TaskbarItemProgressState.Normal => TaskbarStates.Normal, 
+			TaskbarItemProgressState.Error => TaskbarStates.Error, 
+			TaskbarItemProgressState.Paused => TaskbarStates.Paused, 
+			_ => throw new ArgumentOutOfRangeException("state", state, "Unknown TaskbarItemProgressState"), 
+		};
+	}
 
-        public static int SetProgressState(IntPtr windowHandle, TaskbarItemProgressState taskbarState)
-        {
-            return SetProgressState(windowHandle, ConvertEnum(taskbarState));
-        }
+	public static void SetProgressState(nint windowHandle, TaskbarItemProgressState state)
+	{
+		GetTaskbar().SetProgressState(windowHandle, ConvertEnum(state));
+	}
 
-        public static int SetProgressValue(IntPtr windowHandle, int progressValue, int progressMax)
-        {
-            return _taskbarInstance.Value.SetProgressValue(windowHandle, (ulong)progressValue, (ulong)progressMax);
-        }
-    }
+	public static void SetProgressValue(nint windowHandle, int value, int maximum)
+	{
+		GetTaskbar().SetProgressValue(windowHandle, (ulong)value, (ulong)maximum);
+	}
+
+	public static void Dispose()
+	{
+		lock (_lock)
+		{
+			if (_taskbar != null)
+			{
+				Marshal.ReleaseComObject(_taskbar);
+				_taskbar = null;
+			}
+		}
+	}
 }

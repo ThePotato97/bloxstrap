@@ -1,35 +1,24 @@
-﻿namespace Bloxstrap.Models.APIs.Roblox
+using System.Text.Json.Serialization;
+
+namespace Voidstrap.Models.APIs.Roblox;
+
+public class ThumbnailResponse
 {
-    /// <summary>
-    /// Roblox.Web.Responses.Thumbnails.ThumbnailResponse
-    /// </summary>
-    public class ThumbnailResponse
-    {
-        [JsonPropertyName("requestId")]
-        public string RequestId { get; set; } = null!;
+	[JsonPropertyName("requestId")]
+	public string RequestId { get; set; }
 
-        [JsonPropertyName("errorCode")]
-        public int ErrorCode { get; set; } = 0;
+	[JsonPropertyName("errorCode")]
+	public int ErrorCode { get; set; }
 
-        [JsonPropertyName("errorMessage")]
-        public string? ErrorMessage { get; set; } = null;
+	[JsonPropertyName("errorMessage")]
+	public string? ErrorMessage { get; set; }
 
-        [JsonPropertyName("targetId")]
-        public long TargetId { get; set; }
+	[JsonPropertyName("targetId")]
+	public long TargetId { get; set; }
 
-        /// <summary>
-        /// Valid states:
-        /// - Error
-        /// - Completed
-        /// - InReview
-        /// - Pending
-        /// - Blocked
-        /// - TemporarilyUnavailable
-        /// </summary>
-        [JsonPropertyName("state")]
-        public string State { get; set; } = null!;
+	[JsonPropertyName("state")]
+	public string State { get; set; }
 
-        [JsonPropertyName("imageUrl")]
-        public string? ImageUrl { get; set; } = null!;
-    }
+	[JsonPropertyName("imageUrl")]
+	public string? ImageUrl { get; set; }
 }

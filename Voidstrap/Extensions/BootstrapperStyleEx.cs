@@ -1,20 +1,26 @@
-﻿namespace Bloxstrap.Extensions
-{
-    static class BootstrapperStyleEx
-    {
-        public static IBootstrapperDialog GetNew(this BootstrapperStyle bootstrapperStyle) => Frontend.GetBootstrapperDialog(bootstrapperStyle);
+using System.Collections.Generic;
+using Voidstrap.Enums;
+using Voidstrap.UI;
 
-        public static IReadOnlyCollection<BootstrapperStyle> Selections => new BootstrapperStyle[]
-        {
-            BootstrapperStyle.FluentDialog,
-            BootstrapperStyle.FluentAeroDialog,
-            BootstrapperStyle.ClassicFluentDialog,
-            BootstrapperStyle.ByfronDialog,
-            BootstrapperStyle.ProgressDialog,
-            BootstrapperStyle.LegacyDialog2011,
-            BootstrapperStyle.LegacyDialog2008,
-            BootstrapperStyle.VistaDialog,
-            BootstrapperStyle.CustomDialog
-        };
-    }
+namespace Voidstrap.Extensions;
+
+internal static class BootstrapperStyleEx
+{
+	public static IReadOnlyCollection<BootstrapperStyle> Selections => (IReadOnlyCollection<BootstrapperStyle>)(object)new BootstrapperStyle[9]
+	{
+		BootstrapperStyle.FluentDialog,
+		BootstrapperStyle.FluentAeroDialog,
+		BootstrapperStyle.ClassicFluentDialog,
+		BootstrapperStyle.ByfronDialog,
+		BootstrapperStyle.ProgressDialog,
+		BootstrapperStyle.LegacyDialog2011,
+		BootstrapperStyle.LegacyDialog2008,
+		BootstrapperStyle.VistaDialog,
+		BootstrapperStyle.CustomDialog
+	};
+
+	public static IBootstrapperDialog GetNew(this BootstrapperStyle bootstrapperStyle)
+	{
+		return Frontend.GetBootstrapperDialog(bootstrapperStyle);
+	}
 }

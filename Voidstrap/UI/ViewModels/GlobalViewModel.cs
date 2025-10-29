@@ -1,18 +1,17 @@
-﻿using System.Windows.Input;
+using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 
-namespace Bloxstrap.UI.ViewModels
+namespace Voidstrap.UI.ViewModels;
+
+public static class GlobalViewModel
 {
-    public static class GlobalViewModel
-    {
-        public static ICommand OpenWebpageCommand => new RelayCommand<string>(OpenWebpage);
+	public static ICommand OpenWebpageCommand => new RelayCommand<string>(OpenWebpage);
 
-        private static void OpenWebpage(string? location)
-        {
-            if (location is null)
-                return;
-
-            Utilities.ShellExecute(location);
-        }
-    }
+	private static void OpenWebpage(string? location)
+	{
+		if (location != null)
+		{
+			Utilities.ShellExecute(location);
+		}
+	}
 }

@@ -1,1505 +1,2178 @@
-﻿// To debug the automatic updater:
-// - Uncomment the definition below
-// - Publish the executable
-// - Launch the executable (click no when it asks you to upgrade)
-// - Launch Roblox (for testing web launches, run it from the command prompt)
-// - To re-test the same executable, delete it from the installation folder
-
-// #define DEBUG_UPDATER
-
-#if DEBUG_UPDATER
-#warning "Automatic updater debugging is enabled"
-#endif
-
+using System;
+using System.Buffers;
+using System.Collections.Generic;
 using System.ComponentModel;
-using System.Data;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Shell;
-
-using Microsoft.Win32;
-
-using Bloxstrap.AppData;
-using Bloxstrap.RobloxInterfaces;
-using Bloxstrap.UI.Elements.Bootstrapper.Base;
-
+using ICSharpCode.SharpZipLib.Core;
 using ICSharpCode.SharpZipLib.Zip;
+using Microsoft.VisualBasic.Devices;
+using Microsoft.Win32;
+using RobloxDX12Optimizer;
+using Voidstrap.AppData;
+using Voidstrap.Enums;
+using Voidstrap.Exceptions;
+using Voidstrap.Extensions;
+using Voidstrap.Models;
+using Voidstrap.Models.APIs.GitHub;
+using Voidstrap.Models.APIs.Roblox;
+using Voidstrap.Models.Manifest;
+using Voidstrap.Resources;
+using Voidstrap.RobloxInterfaces;
+using Voidstrap.UI;
+using Voidstrap.UI.Elements.Bootstrapper.Base;
+using Voidstrap.Utility;
 
-namespace Bloxstrap
+namespace Voidstrap;
+
+public class Bootstrapper
 {
-    public class Bootstrapper
-    {
-        #region Properties
-        private const int ProgressBarMaximum = 10000;
-
-        private const double TaskbarProgressMaximumWpf = 1; // this can not be changed. keep it at 1.
-        private const int TaskbarProgressMaximumWinForms = WinFormsDialogBase.TaskbarProgressMaximum;
-
-        private const string AppSettings =
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
-            "<Settings>\r\n" +
-            "	<ContentFolder>content</ContentFolder>\r\n" +
-            "	<BaseUrl>http://www.roblox.com</BaseUrl>\r\n" +
-            "</Settings>\r\n";
+	internal static class NativeMethods
+	{
+		internal enum PriorityClass : uint
+		{
+			PROCESS_MODE_BACKGROUND_BEGIN = 0x100000u,
+			PROCESS_MODE_BACKGROUND_END = 0x200000u
+		}
 
-        private readonly FastZipEvents _fastZipEvents = new();
-        private readonly CancellationTokenSource _cancelTokenSource = new();
+		[DllImport("kernel32.dll")]
+		internal static extern bool SetProcessPriority(nint handle, PriorityClass priorityClass);
+	}
 
-        private IAppData AppData = default!;
-        private LaunchMode _launchMode;
+	private const int ProgressBarMaximum = 10000;
 
-        private string _launchCommandLine = App.LaunchSettings.RobloxLaunchArgs;
-        private Version? _latestVersion = null;
-        private string _latestVersionGuid = null!;
-        private string _latestVersionDirectory = null!;
-        private PackageManifest _versionPackageManifest = null!;
+	private const double TaskbarProgressMaximumWpf = 1.0;
 
-        private bool _isInstalling = false;
-        private double _progressIncrement;
-        private double _taskbarProgressIncrement;
-        private double _taskbarProgressMaximum;
-        private long _totalDownloadedBytes = 0;
-        private bool _packageExtractionSuccess = true;
+	private const int TaskbarProgressMaximumWinForms = 100;
 
-        private bool _mustUpgrade => App.LaunchSettings.ForceFlag.Active || App.State.Prop.ForceReinstall || String.IsNullOrEmpty(AppData.State.VersionGuid) || !File.Exists(AppData.ExecutablePath);
-        private bool _noConnection = false;
+	private const string AppSettings = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Settings>\r\n\t<ContentFolder>content</ContentFolder>\r\n\t<BaseUrl>http://www.roblox.com</BaseUrl>\r\n</Settings>\r\n";
 
-        private AsyncMutex? _mutex;
+	private readonly FastZipEvents _fastZipEvents = new FastZipEvents();
 
-        private int _appPid = 0;
+	private readonly CancellationTokenSource _cancelTokenSource = new CancellationTokenSource();
 
-        public IBootstrapperDialog? Dialog = null;
-
-        public bool IsStudioLaunch => _launchMode != LaunchMode.Player;
-
-        public string MutexName { get; set; } = "Bloxstrap-Bootstrapper";
-        public bool QuitIfMutexExists { get; set; } = false;
-        #endregion
+	private readonly IAppData AppData;
 
-        #region Core
-        public Bootstrapper(LaunchMode launchMode)
-        {
-            _launchMode = launchMode;
+	private readonly LaunchMode _launchMode;
 
-            // https://github.com/icsharpcode/SharpZipLib/blob/master/src/ICSharpCode.SharpZipLib/Zip/FastZip.cs/#L669-L680
-            // exceptions don't get thrown if we define events without actually binding to the failure events. probably a bug. ¯\_(ツ)_/¯
-            _fastZipEvents.FileFailure += (_, e) =>
-            {
-                // only give a pass to font files (no idea whats wrong with them)
-                if (!e.Name.EndsWith(".ttf"))
-                    throw e.Exception;
+	private AggressivePerformanceManager? _gpuPerfManager;
 
-                App.Logger.WriteLine("FastZipEvents::OnFileFailure", $"Failed to extract {e.Name}");
-                _packageExtractionSuccess = false;
-            };
-            _fastZipEvents.DirectoryFailure += (_, e) => throw e.Exception;
-            _fastZipEvents.ProcessFile += (_, e) => e.ContinueRunning = !_cancelTokenSource.IsCancellationRequested;
-
-            SetupAppData();
-        }
-
-        private void SetupAppData()
-        {
-            AppData = IsStudioLaunch ? new RobloxStudioData() : new RobloxPlayerData();
-            Deployment.BinaryType = AppData.BinaryType;
-        }
+	private string _launchCommandLine = App.LaunchSettings.RobloxLaunchArgs;
 
-        private void SetStatus(string message)
-        {
-            App.Logger.WriteLine("Bootstrapper::SetStatus", message);
+	private string _latestVersionGuid;
 
-            message = message.Replace("{product}", AppData.ProductName);
-
-            if (Dialog is not null)
-                Dialog.Message = message;
-        }
-
-        private void UpdateProgressBar()
-        {
-            if (Dialog is null)
-                return;
-
-            // UI progress
-            int progressValue = (int)Math.Floor(_progressIncrement * _totalDownloadedBytes);
-
-            // bugcheck: if we're restoring a file from a package, it'll incorrectly increment the progress beyond 100
-            // too lazy to fix properly so lol
-            progressValue = Math.Clamp(progressValue, 0, ProgressBarMaximum);
-
-            Dialog.ProgressValue = progressValue;
-
-            // taskbar progress
-            double taskbarProgressValue = _taskbarProgressIncrement * _totalDownloadedBytes;
-            taskbarProgressValue = Math.Clamp(taskbarProgressValue, 0, _taskbarProgressMaximum);
-
-            Dialog.TaskbarProgressValue = taskbarProgressValue;
-        }
-
-        private void HandleConnectionError(Exception exception)
-        {
-            const string LOG_IDENT = "Bootstrapper::HandleConnectionError";
-
-            _noConnection = true;
-
-            App.Logger.WriteLine(LOG_IDENT, "Connectivity check failed");
-            App.Logger.WriteException(LOG_IDENT, exception);
-
-            string message = Strings.Dialog_Connectivity_BadConnection;
-
-            if (exception is AggregateException)
-                exception = exception.InnerException!;
-
-            // https://gist.github.com/pizzaboxer/4b58303589ee5b14cc64397460a8f386
-            if (exception is HttpRequestException && exception.InnerException is null)
-                message = String.Format(Strings.Dialog_Connectivity_RobloxDown, "[status.roblox.com](https://status.roblox.com)");
-
-            if (_mustUpgrade)
-                message += $"\n\n{Strings.Dialog_Connectivity_RobloxUpgradeNeeded}\n\n{Strings.Dialog_Connectivity_TryAgainLater}";
-            else
-                message += $"\n\n{Strings.Dialog_Connectivity_RobloxUpgradeSkip}";
-
-            Frontend.ShowConnectivityDialog(
-                String.Format(Strings.Dialog_Connectivity_UnableToConnect, "Roblox"), 
-                message, 
-                _mustUpgrade ? MessageBoxImage.Error : MessageBoxImage.Warning,
-                exception);
-
-            if (_mustUpgrade)
-                App.Terminate(ErrorCode.ERROR_CANCELLED);
-        }
-        
-        public async Task Run()
-        {
-            const string LOG_IDENT = "Bootstrapper::Run";
-
-            App.Logger.WriteLine(LOG_IDENT, "Running bootstrapper");
-
-            // this is now always enabled as of v2.8.0
-            if (Dialog is not null)
-                Dialog.CancelEnabled = true;
-
-            SetStatus(Strings.Bootstrapper_Status_Connecting);
-
-            var connectionResult = await Deployment.InitializeConnectivity();
-
-            App.Logger.WriteLine(LOG_IDENT, "Connectivity check finished");
-
-            if (connectionResult is not null)
-                HandleConnectionError(connectionResult);
-            
-#if (!DEBUG || DEBUG_UPDATER) && !QA_BUILD
-            if (App.Settings.Prop.CheckForUpdates && !App.LaunchSettings.UpgradeFlag.Active)
-            {
-                bool updatePresent = await CheckForUpdates();
-                
-                if (updatePresent)
-                    return;
-            }
-#endif
-
-            App.AssertWindowsOSVersion();
-
-            // ensure only one instance of the bootstrapper is running at the time
-            // so that we don't have stuff like two updates happening simultaneously
-
-            bool mutexExists = Utilities.DoesMutexExist(MutexName);
-
-            if (mutexExists)
-            {
-                if (!QuitIfMutexExists)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"{MutexName} mutex exists, waiting...");
-                    SetStatus(Strings.Bootstrapper_Status_WaitingOtherInstances);
-                }
-                else
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"{MutexName} mutex exists, exiting!");
-                    return;
-                }
-            }
-
-            // wait for mutex to be released if it's not yet
-            await using var mutex = new AsyncMutex(false, MutexName);
-            await mutex.AcquireAsync(_cancelTokenSource.Token);
-
-            _mutex = mutex;
-
-            // reload our configs since they've likely changed by now
-            if (mutexExists)
-            {
-                App.Settings.Load();
-                App.State.Load();
-                App.RobloxState.Load();
-            }
-
-            if (!_noConnection)
-            {
-                try
-                {
-                    await GetLatestVersionInfo();
-                }
-                catch (Exception ex)
-                {
-                    HandleConnectionError(ex);
-                }
-            }
-
-            CleanupVersionsFolder(); // cleanup after background updater
-
-            bool allModificationsApplied = true;
-
-            if (!_noConnection)
-            {
-                if (AppData.State.VersionGuid != _latestVersionGuid || _mustUpgrade)
-                {
-                    bool backgroundUpdaterMutexOpen = Utilities.DoesMutexExist("Bloxstrap-BackgroundUpdater");
-                    if (App.LaunchSettings.BackgroundUpdaterFlag.Active)
-                        backgroundUpdaterMutexOpen = false; // we want to actually update lol
-
-                    App.Logger.WriteLine(LOG_IDENT, $"Background updater running: {backgroundUpdaterMutexOpen}");
-
-                    if (backgroundUpdaterMutexOpen && _mustUpgrade)
-                    {
-                        // I am Forced Upgrade, killer of Background Updates
-                        Utilities.KillBackgroundUpdater();
-                        backgroundUpdaterMutexOpen = false;
-                    }
-                   
-                    if (!backgroundUpdaterMutexOpen)
-                    {
-                        if (IsEligibleForBackgroundUpdate())
-                            StartBackgroundUpdater();
-                        else
-                            await UpgradeRoblox();
-                    }
-                }
-
-                if (_cancelTokenSource.IsCancellationRequested)
-                    return;
-
-                // we require deployment details for applying modifications for a worst case scenario,
-                // where we'd need to restore files from a package that isn't present on disk and needs to be redownloaded
-                allModificationsApplied = await ApplyModifications();
-            }
-
-            // check registry entries for every launch, just in case the stock bootstrapper changes it back
-
-            if (IsStudioLaunch)
-                WindowsRegistry.RegisterStudio();
-            else
-                WindowsRegistry.RegisterPlayer();
-
-            if (_launchMode != LaunchMode.Player)
-                await mutex.ReleaseAsync();
-
-            if (!App.LaunchSettings.NoLaunchFlag.Active && !_cancelTokenSource.IsCancellationRequested)
-            {
-                if (!App.LaunchSettings.QuietFlag.Active)
-                {
-                    // show some balloon tips
-                    if (!_packageExtractionSuccess)
-                        Frontend.ShowBalloonTip(Strings.Bootstrapper_ExtractionFailed_Title, Strings.Bootstrapper_ExtractionFailed_Message, ToolTipIcon.Warning);
-                    else if (!allModificationsApplied)
-                        Frontend.ShowBalloonTip(Strings.Bootstrapper_ModificationsFailed_Title, Strings.Bootstrapper_ModificationsFailed_Message, ToolTipIcon.Warning);
-                }
-
-                StartRoblox();
-            }
-
-            await mutex.ReleaseAsync();
-
-            Dialog?.CloseBootstrapper();
-        }
-
-        /// <summary>
-        /// Will throw whatever HttpClient can throw
-        /// </summary>
-        /// <returns></returns>
-        private async Task GetLatestVersionInfo()
-        {
-            const string LOG_IDENT = "Bootstrapper::GetLatestVersionInfo";
-
-            // before we do anything, we need to query our channel
-            // if it's set in the launch uri, we need to use it and set the registry key for it
-            // else, check if the registry key for it exists, and use it
-
-            using var key = Registry.CurrentUser.CreateSubKey($"SOFTWARE\\ROBLOX Corporation\\Environments\\{AppData.RegistryName}\\Channel");
-
-            var match = Regex.Match(
-                App.LaunchSettings.RobloxLaunchArgs,
-                "channel:([a-zA-Z0-9-_]+)",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
-            );
-
-            if (App.LaunchSettings.ChannelFlag.Active && !string.IsNullOrEmpty(App.LaunchSettings.ChannelFlag.Data))
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Channel set to {App.LaunchSettings.ChannelFlag.Data} from arguments");
-                Deployment.Channel = App.LaunchSettings.ChannelFlag.Data.ToLowerInvariant();
-            }
-            else if (match.Groups.Count == 2)
-            {
-                Deployment.Channel = match.Groups[1].Value.ToLowerInvariant();
-            }
-            else if (key.GetValue("www.roblox.com") is string value && !String.IsNullOrEmpty(value))
-            {
-                Deployment.Channel = value.ToLowerInvariant();
-            }
-
-            if (String.IsNullOrEmpty(Deployment.Channel))
-                Deployment.Channel = Deployment.DefaultChannel;
-
-            App.Logger.WriteLine(LOG_IDENT, $"Got channel as {Deployment.DefaultChannel}");
-
-            if (!Deployment.IsDefaultChannel)
-                App.SendStat("robloxChannel", Deployment.Channel);
-
-            if (!App.LaunchSettings.VersionFlag.Active || string.IsNullOrEmpty(App.LaunchSettings.VersionFlag.Data))
-            {
-                ClientVersion clientVersion;
-
-                try
-                {
-                    clientVersion = await Deployment.GetInfo();
-                }
-                catch (InvalidChannelException ex)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Resetting channel from {Deployment.Channel} because {ex.StatusCode}");
-
-                    Deployment.Channel = Deployment.DefaultChannel;
-                    clientVersion = await Deployment.GetInfo();
-                }
-
-                key.SetValueSafe("www.roblox.com", Deployment.IsDefaultChannel ? "" : Deployment.Channel);
-
-                _latestVersionGuid = clientVersion.VersionGuid;
-                _latestVersion = Utilities.ParseVersionSafe(clientVersion.Version);
-            }
-            else
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Version set to {App.LaunchSettings.VersionFlag.Data} from arguments");
-                _latestVersionGuid = App.LaunchSettings.VersionFlag.Data;
-                // we can't determine the version
-            }
-
-            _latestVersionDirectory = Path.Combine(Paths.Versions, _latestVersionGuid);
-
-            string pkgManifestUrl = Deployment.GetLocation($"/{_latestVersionGuid}-rbxPkgManifest.txt");
-            var pkgManifestData = await App.HttpClient.GetStringAsync(pkgManifestUrl);
-
-            _versionPackageManifest = new(pkgManifestData);
-
-            // this can happen if version is set through arguments
-            if (_launchMode == LaunchMode.Unknown)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Identifying launch mode from package manifest");
-
-                bool isPlayer = _versionPackageManifest.Exists(x => x.Name == "RobloxApp.zip");
-                App.Logger.WriteLine(LOG_IDENT, $"isPlayer: {isPlayer}");
-
-                _launchMode = isPlayer ? LaunchMode.Player : LaunchMode.Studio;
-                SetupAppData(); // we need to set it up again
-            }
-        }
-
-        private bool IsEligibleForBackgroundUpdate()
-        {
-            const string LOG_IDENT = "Bootstrapper::IsEligibleForBackgroundUpdate";
-
-            if (App.LaunchSettings.BackgroundUpdaterFlag.Active)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Not eligible: Is the background updater process");
-                return false;
-            }
-
-            if (!App.Settings.Prop.BackgroundUpdatesEnabled)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Not eligible: Background updates disabled");
-                return false;
-            }
-
-            if (IsStudioLaunch)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Not eligible: Studio launch");
-                return false;
-            }
-
-            if (_mustUpgrade)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Not eligible: Must upgrade is true");
-                return false;
-            }
-
-            // at least 3GB of free space
-            const long minimumFreeSpace = 3_000_000_000;
-            long space = Filesystem.GetFreeDiskSpace(Paths.Base);
-            if (space < minimumFreeSpace)
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Not eligible: User has {space} free space, at least {minimumFreeSpace} is required");
-                return false;
-            }
-
-            if (_latestVersion == default)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Not eligible: Latest version is undefined");
-                return false;
-            }
-
-            Version? currentVersion = Utilities.GetRobloxVersion(AppData);
-            if (currentVersion == default)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Not eligible: Current version is undefined");
-                return false;
-            }
-
-            // always normally upgrade for downgrades
-            if (currentVersion.Minor > _latestVersion.Minor)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Not eligible: Downgrade");
-                return false;
-            }
-
-            // only background update if we're:
-            // - one major update behind
-            // - the same major update
-            int diff = _latestVersion.Minor - currentVersion.Minor;
-            if (diff == 0 || diff == 1)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Eligible");
-                return true;
-            }
-            else
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Not eligible: Major version diff is {diff}");
-                return false;
-            }
-        }
-
-        private void StartRoblox()
-        {
-            const string LOG_IDENT = "Bootstrapper::StartRoblox";
-
-            SetStatus(Strings.Bootstrapper_Status_Starting);
-
-            var startInfo = new ProcessStartInfo()
-            {
-                FileName = AppData.ExecutablePath,
-                Arguments = _launchCommandLine,
-                WorkingDirectory = AppData.Directory
-            };
-
-            if (_launchMode == LaunchMode.Player && ShouldRunAsAdmin())
-            {
-                startInfo.Verb = "runas";
-                startInfo.UseShellExecute = true;
-            }
-            else if (_launchMode == LaunchMode.StudioAuth)
-            {
-                Process.Start(startInfo);
-                return;
-            }
-
-            string? logFileName = null;
-
-            string rbxDir = Path.Combine(Paths.LocalAppData, "Roblox");
-            if (!Directory.Exists(rbxDir))
-                Directory.CreateDirectory(rbxDir);
-
-            string rbxLogDir = Path.Combine(rbxDir, "logs");
-            if (!Directory.Exists(rbxLogDir))
-                Directory.CreateDirectory(rbxLogDir);
-
-            var logWatcher = new FileSystemWatcher()
-            {
-                Path = rbxLogDir,
-                Filter = "*.log",
-                EnableRaisingEvents = true
-            };
-
-            var logCreatedEvent = new AutoResetEvent(false);
-
-            logWatcher.Created += (_, e) =>
-            {
-                logWatcher.EnableRaisingEvents = false;
-                logFileName = e.FullPath;
-                logCreatedEvent.Set();
-            };
-
-            // v2.2.0 - byfron will trip if we keep a process handle open for over a minute, so we're doing this now
-            try
-            {
-                using var process = Process.Start(startInfo)!;
-                _appPid = process.Id;
-            }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
-            {
-                // 1223 = ERROR_CANCELLED, gets thrown if a UAC prompt is cancelled
-                return;
-            }
-            catch (Exception)
-            {
-                // attempt a reinstall on next launch
-                File.Delete(AppData.ExecutablePath);
-                throw;
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, $"Started Roblox (PID {_appPid}), waiting for log file");
-
-            logCreatedEvent.WaitOne(TimeSpan.FromSeconds(15));
-
-            if (String.IsNullOrEmpty(logFileName))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Unable to identify log file");
-                Frontend.ShowPlayerErrorDialog();
-                return;
-            }
-            else
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Got log file as {logFileName}");
-            }
-
-            _mutex?.ReleaseAsync();
-
-            if (IsStudioLaunch)
-                return;
-
-            var autoclosePids = new List<int>();
-
-            // launch custom integrations now
-            foreach (var integration in App.Settings.Prop.CustomIntegrations)
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Launching custom integration '{integration.Name}' ({integration.Location} {integration.LaunchArgs} - autoclose is {integration.AutoClose})");
-
-                int pid = 0;
-
-                try
-                {
-                    var process = Process.Start(new ProcessStartInfo
-                    {
-                        FileName = integration.Location,
-                        Arguments = integration.LaunchArgs.Replace("\r\n", " "),
-                        WorkingDirectory = Path.GetDirectoryName(integration.Location),
-                        UseShellExecute = true
-                    })!;
-
-                    pid = process.Id;
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Failed to launch integration '{integration.Name}'!");
-                    App.Logger.WriteLine(LOG_IDENT, ex.Message);
-                }
-
-                if (integration.AutoClose && pid != 0)
-                    autoclosePids.Add(pid);
-            }
-
-            if (App.Settings.Prop.EnableActivityTracking || App.LaunchSettings.TestModeFlag.Active || autoclosePids.Any())
-            {
-                using var ipl = new InterProcessLock("Watcher", TimeSpan.FromSeconds(5));
-
-                var watcherData = new WatcherData 
-                { 
-                    ProcessId = _appPid, 
-                    LogFile = logFileName, 
-                    AutoclosePids = autoclosePids
-                };
-
-                string watcherDataArg = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(watcherData)));
-
-                string args = $"-watcher \"{watcherDataArg}\"";
-
-                if (App.LaunchSettings.TestModeFlag.Active)
-                    args += " -testmode";
-
-                if (ipl.IsAcquired)
-                    Process.Start(Paths.Process, args);
-            }
-
-            // allow for window to show, since the log is created pretty far beforehand
-            Thread.Sleep(1000);
-        }
-
-        private bool ShouldRunAsAdmin()
-        {
-            foreach (var root in WindowsRegistry.Roots)
-            {
-                using var key = root.OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers");
-
-                if (key is null)
-                    continue;
-
-                string? flags = (string?)key.GetValue(AppData.ExecutablePath);
-
-                if (flags is not null && flags.Contains("RUNASADMIN", StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-
-            return false;
-        }
-
-        public void Cancel()
-        {
-            const string LOG_IDENT = "Bootstrapper::Cancel";
-
-            if (_cancelTokenSource.IsCancellationRequested)
-                return;
-
-            App.Logger.WriteLine(LOG_IDENT, "Cancelling launch...");
-
-            _cancelTokenSource.Cancel();
-
-            if (Dialog is not null)
-                Dialog.CancelEnabled = false;
-
-            if (_isInstalling)
-            {
-                try
-                {
-                    // clean up install
-                    if (Directory.Exists(_latestVersionDirectory))
-                        Directory.Delete(_latestVersionDirectory, true);
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, "Could not fully clean up installation!");
-                    App.Logger.WriteException(LOG_IDENT, ex);
-                }
-            }
-            else if (_appPid != 0)
-            {
-                try
-                {
-                    using var process = Process.GetProcessById(_appPid);
-                    process.Kill();
-                }
-                catch (Exception) { }
-            }
-
-            Dialog?.CloseBootstrapper();
-
-            App.SoftTerminate(ErrorCode.ERROR_CANCELLED);
-        }
-#endregion
-
-        #region App Install
-        private async Task<bool> CheckForUpdates()
-        {
-            const string LOG_IDENT = "Bootstrapper::CheckForUpdates";
-            
-            // don't update if there's another instance running (likely running in the background)
-            // i don't like this, but there isn't much better way of doing it /shrug
-            if (Process.GetProcessesByName(App.ProjectName).Length > 1)
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"More than one Bloxstrap instance running, aborting update check");
-                return false;
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, "Checking for updates...");
-
-#if !DEBUG_UPDATER
-            var releaseInfo = await App.GetLatestRelease();
-
-            if (releaseInfo is null)
-                return false;
-
-            var versionComparison = Utilities.CompareVersions(App.Version, releaseInfo.TagName);
-
-            // check if we aren't using a deployed build, so we can update to one if a new version comes out
-            if (App.IsProductionBuild && versionComparison == VersionComparison.Equal || versionComparison == VersionComparison.GreaterThan)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "No updates found");
-                return false;
-            }
-
-            if (Dialog is not null)
-                Dialog.CancelEnabled = false;
-
-            string version = releaseInfo.TagName;
-#else
-            string version = App.Version;
-#endif
-
-            SetStatus(Strings.Bootstrapper_Status_UpgradingBloxstrap);
-
-            try
-            {
-#if DEBUG_UPDATER
-                string downloadLocation = Path.Combine(Paths.TempUpdates, "Bloxstrap.exe");
-
-                Directory.CreateDirectory(Paths.TempUpdates);
-
-                File.Copy(Paths.Process, downloadLocation, true);
-#else
-                var asset = releaseInfo.Assets![0];
-
-                string downloadLocation = Path.Combine(Paths.TempUpdates, asset.Name);
-
-                Directory.CreateDirectory(Paths.TempUpdates);
-
-                App.Logger.WriteLine(LOG_IDENT, $"Downloading {releaseInfo.TagName}...");
-                
-                if (!File.Exists(downloadLocation))
-                {
-                    var response = await App.HttpClient.GetAsync(asset.BrowserDownloadUrl);
-
-                    await using var fileStream = new FileStream(downloadLocation, FileMode.OpenOrCreate, FileAccess.Write);
-                    await response.Content.CopyToAsync(fileStream);
-                }
-#endif
-
-                App.Logger.WriteLine(LOG_IDENT, $"Starting {version}...");
-
-                ProcessStartInfo startInfo = new()
-                {
-                    FileName = downloadLocation,
-                };
-
-                startInfo.ArgumentList.Add("-upgrade");
-
-                foreach (string arg in App.LaunchSettings.Args)
-                    startInfo.ArgumentList.Add(arg);
-
-                if (_launchMode == LaunchMode.Player && !startInfo.ArgumentList.Contains("-player"))
-                    startInfo.ArgumentList.Add("-player");
-                else if (_launchMode == LaunchMode.Studio && !startInfo.ArgumentList.Contains("-studio"))
-                    startInfo.ArgumentList.Add("-studio");
-
-                App.Settings.Save();
-
-                new InterProcessLock("AutoUpdater");
-                
-                Process.Start(startInfo);
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "An exception occurred when running the auto-updater");
-                App.Logger.WriteException(LOG_IDENT, ex);
-
-                Frontend.ShowMessageBox(
-                    string.Format(Strings.Bootstrapper_AutoUpdateFailed, version),
-                    MessageBoxImage.Information
-                );
-
-                Utilities.ShellExecute(App.ProjectDownloadLink);
-            }
-
-            return false;
-        }
-        #endregion
-
-        #region Roblox Install
-        private static bool TryDeleteRobloxInDirectory(string dir)
-        {
-            string clientPath = Path.Combine(dir, "RobloxPlayerBeta.exe");
-            if (!File.Exists(dir))
-            {
-                clientPath = Path.Combine(dir, "RobloxStudioBeta.exe");
-                if (!File.Exists(dir))
-                    return true; // ok???
-            }
-
-            try
-            {
-                File.Delete(clientPath);
-                return true;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        }
-
-        public static void CleanupVersionsFolder()
-        {
-            const string LOG_IDENT = "Bootstrapper::CleanupVersionsFolder";
-
-            if (App.LaunchSettings.BackgroundUpdaterFlag.Active)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Background updater tried to cleanup, stopping!");
-                return;
-            }
-
-            if (!Directory.Exists(Paths.Versions))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Versions directory does not exist, skipping cleanup.");
-                return;
-            }
-
-            foreach (string dir in Directory.GetDirectories(Paths.Versions))
-            {
-                string dirName = Path.GetFileName(dir);
-
-                if (dirName != App.RobloxState.Prop.Player.VersionGuid && dirName != App.RobloxState.Prop.Studio.VersionGuid)
-                {
-                    // TODO: this is too expensive
-                    //Filesystem.AssertReadOnlyDirectory(dir);
-
-                    // check if it's still being used first
-                    // we dont want to accidentally delete the files of a running roblox instance
-                    if (!TryDeleteRobloxInDirectory(dir))
-                        continue;
-
-                    try
-                    {
-                        Directory.Delete(dir, true);
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Logger.WriteLine(LOG_IDENT, $"Failed to delete {dir}");
-                        App.Logger.WriteException(LOG_IDENT, ex);
-                    }
-                }
-            }
-        }
-
-        private void MigrateCompatibilityFlags()
-        {
-            const string LOG_IDENT = "Bootstrapper::MigrateCompatibilityFlags";
-
-            string oldClientLocation = Path.Combine(Paths.Versions, AppData.State.VersionGuid, AppData.ExecutableName);
-            string newClientLocation = Path.Combine(_latestVersionDirectory, AppData.ExecutableName);
-
-            // move old compatibility flags for the old location
-            using RegistryKey appFlagsKey = Registry.CurrentUser.CreateSubKey($"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers");
-            string? appFlags = appFlagsKey.GetValue(oldClientLocation) as string;
-
-            if (appFlags is not null)
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"Migrating app compatibility flags from {oldClientLocation} to {newClientLocation}...");
-                appFlagsKey.SetValueSafe(newClientLocation, appFlags);
-                appFlagsKey.DeleteValueSafe(oldClientLocation);
-            }
-        }
-
-        private static void KillRobloxPlayers()
-        {
-            const string LOG_IDENT = "Bootstrapper::KillRobloxPlayers";
-
-            List<Process> processes = new List<Process>();
-            processes.AddRange(Process.GetProcessesByName("RobloxPlayerBeta"));
-            processes.AddRange(Process.GetProcessesByName("RobloxCrashHandler")); // roblox studio doesnt depend on crash handler being open, so this should be fine
-
-            foreach (Process process in processes)
-            {
-                try
-                {
-                    process.Kill();
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Failed to close process {process.Id}");
-                    App.Logger.WriteException(LOG_IDENT, ex);
-                }
-            }
-        }
-
-        private async Task UpgradeRoblox()
-        {
-            const string LOG_IDENT = "Bootstrapper::UpgradeRoblox";
-
-            if (String.IsNullOrEmpty(AppData.State.VersionGuid))
-                SetStatus(Strings.Bootstrapper_Status_Installing);
-            else
-                SetStatus(Strings.Bootstrapper_Status_Upgrading);
-
-            Directory.CreateDirectory(Paths.Base);
-            Directory.CreateDirectory(Paths.Downloads);
-            Directory.CreateDirectory(Paths.Versions);
-
-            _isInstalling = true;
-
-            // make sure nothing is running before continuing upgrade
-            if (!App.LaunchSettings.BackgroundUpdaterFlag.Active && !IsStudioLaunch) // TODO: wait for studio processes to close before updating to prevent data loss
-                KillRobloxPlayers();
-
-            // get a fully clean install
-            if (!App.LaunchSettings.BackgroundUpdaterFlag.Active && Directory.Exists(_latestVersionDirectory))
-            {
-                try
-                {
-                    Directory.Delete(_latestVersionDirectory, true);
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, "Failed to delete the latest version directory");
-                    App.Logger.WriteException(LOG_IDENT, ex);
-                }
-            }
-
-            Directory.CreateDirectory(_latestVersionDirectory);
-
-            var cachedPackageHashes = Directory.GetFiles(Paths.Downloads).Select(x => Path.GetFileName(x));
-
-            // package manifest states packed size and uncompressed size in exact bytes
-            int totalSizeRequired = 0;
-
-            // packed size only matters if we don't already have the package cached on disk
-            totalSizeRequired += _versionPackageManifest.Where(x => !cachedPackageHashes.Contains(x.Signature)).Sum(x => x.PackedSize);
-            totalSizeRequired += _versionPackageManifest.Sum(x => x.Size);
-            
-            if (Filesystem.GetFreeDiskSpace(Paths.Base) < totalSizeRequired)
-            {
-                Frontend.ShowMessageBox(Strings.Bootstrapper_NotEnoughSpace, MessageBoxImage.Error);
-                App.Terminate(ErrorCode.ERROR_INSTALL_FAILURE);
-                return;
-            }
-
-            if (Dialog is not null)
-            {
-                Dialog.ProgressStyle = ProgressBarStyle.Continuous;
-                Dialog.TaskbarProgressState = TaskbarItemProgressState.Normal;
-
-                Dialog.ProgressMaximum = ProgressBarMaximum;
-
-                // compute total bytes to download
-                int totalPackedSize = _versionPackageManifest.Sum(package => package.PackedSize);
-                _progressIncrement = (double)ProgressBarMaximum / totalPackedSize;
-
-                if (Dialog is WinFormsDialogBase)
-                    _taskbarProgressMaximum = (double)TaskbarProgressMaximumWinForms;
-                else
-                    _taskbarProgressMaximum = (double)TaskbarProgressMaximumWpf;
-
-                _taskbarProgressIncrement = _taskbarProgressMaximum / (double)totalPackedSize;
-            }
-
-            var extractionTasks = new List<Task>();
-
-            foreach (var package in _versionPackageManifest)
-            {
-                if (_cancelTokenSource.IsCancellationRequested)
-                    return;
-
-                // download all the packages synchronously
-                await DownloadPackage(package);
-
-                // we'll extract the runtime installer later if we need to
-                if (package.Name == "WebView2RuntimeInstaller.zip")
-                    continue;
-
-                // extract the package async immediately after download
-                extractionTasks.Add(Task.Run(() => ExtractPackage(package), _cancelTokenSource.Token));
-            }
-
-            if (_cancelTokenSource.IsCancellationRequested)
-                return;
-
-            if (Dialog is not null)
-            {
-                Dialog.ProgressStyle = ProgressBarStyle.Marquee;
-                Dialog.TaskbarProgressState = TaskbarItemProgressState.Indeterminate;
-                SetStatus(Strings.Bootstrapper_Status_Configuring);
-            }
-
-            await Task.WhenAll(extractionTasks);
-            
-            App.Logger.WriteLine(LOG_IDENT, "Writing AppSettings.xml...");
-            await File.WriteAllTextAsync(Path.Combine(_latestVersionDirectory, "AppSettings.xml"), AppSettings);
-
-            if (_cancelTokenSource.IsCancellationRequested)
-                return;
-
-            if (App.State.Prop.PromptWebView2Install)
-            {
-                using var hklmKey = Registry.LocalMachine.OpenSubKey("SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
-                using var hkcuKey = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
-
-                if (hklmKey is not null || hkcuKey is not null)
-                {
-                    // reset prompt state if the user has it installed
-                    App.State.Prop.PromptWebView2Install = true;
-                }   
-                else
-                {
-                    var result = Frontend.ShowMessageBox(Strings.Bootstrapper_WebView2NotFound, MessageBoxImage.Warning, MessageBoxButton.YesNo, MessageBoxResult.Yes);
-
-                    if (result != MessageBoxResult.Yes)
-                    {
-                        App.State.Prop.PromptWebView2Install = false;
-                    }
-                    else
-                    {
-                        App.Logger.WriteLine(LOG_IDENT, "Installing WebView2 runtime...");
-
-                        var package = _versionPackageManifest.Find(x => x.Name == "WebView2RuntimeInstaller.zip");
-
-                        if (package is null)
-                        {
-                            App.Logger.WriteLine(LOG_IDENT, "Aborted runtime install because package does not exist, has WebView2 been added in this Roblox version yet?");
-                            return;
-                        }
-
-                        string baseDirectory = Path.Combine(_latestVersionDirectory, AppData.PackageDirectoryMap[package.Name]);
-
-                        ExtractPackage(package);
-
-                        SetStatus(Strings.Bootstrapper_Status_InstallingWebView2);
-
-                        var startInfo = new ProcessStartInfo()
-                        {
-                            WorkingDirectory = baseDirectory,
-                            FileName = Path.Combine(baseDirectory, "MicrosoftEdgeWebview2Setup.exe"),
-                            Arguments = "/silent /install"
-                        };
-
-                        await Process.Start(startInfo)!.WaitForExitAsync();
-
-                        App.Logger.WriteLine(LOG_IDENT, "Finished installing runtime");
-
-                        Directory.Delete(baseDirectory, true);
-                    }
-                }
-            }
-
-            // finishing and cleanup
-
-            MigrateCompatibilityFlags();
-
-            AppData.State.VersionGuid = _latestVersionGuid;
-
-            AppData.State.PackageHashes.Clear();
-
-            foreach (var package in _versionPackageManifest)
-                AppData.State.PackageHashes.Add(package.Name, package.Signature);
-
-            CleanupVersionsFolder();
-
-            var allPackageHashes = new List<string>();
-
-            allPackageHashes.AddRange(App.RobloxState.Prop.Player.PackageHashes.Values);
-            allPackageHashes.AddRange(App.RobloxState.Prop.Studio.PackageHashes.Values);
-
-            if (!App.Settings.Prop.DebugDisableVersionPackageCleanup)
-            {
-                foreach (string hash in cachedPackageHashes)
-                {
-                    if (!allPackageHashes.Contains(hash))
-                    {
-                        App.Logger.WriteLine(LOG_IDENT, $"Deleting unused package {hash}");
-
-                        try
-                        {
-                            File.Delete(Path.Combine(Paths.Downloads, hash));
-                        }
-                        catch (Exception ex)
-                        {
-                            App.Logger.WriteLine(LOG_IDENT, $"Failed to delete {hash}!");
-                            App.Logger.WriteException(LOG_IDENT, ex);
-                        }
-                    }
-                }
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, "Registering approximate program size...");
-
-            int distributionSize = _versionPackageManifest.Sum(x => x.Size + x.PackedSize) / 1024;
-
-            AppData.State.Size = distributionSize;
-
-            int totalSize = App.RobloxState.Prop.Player.Size + App.RobloxState.Prop.Studio.Size;
-
-            using (var uninstallKey = Registry.CurrentUser.CreateSubKey(App.UninstallKey))
-            {
-                uninstallKey.SetValueSafe("EstimatedSize", totalSize);
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, $"Registered as {totalSize} KB");
-
-            App.State.Prop.ForceReinstall = false;
-
-            App.State.Save();
-            App.RobloxState.Save();
-
-            _isInstalling = false;
-        }
-
-        private static void StartBackgroundUpdater()
-        {
-            const string LOG_IDENT = "Bootstrapper::StartBackgroundUpdater";
-
-            if (Utilities.DoesMutexExist("Bloxstrap-BackgroundUpdater"))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Background updater already running");
-                return;
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, "Starting background updater");
-
-            Process.Start(Paths.Process, "-backgroundupdater");
-        }
-
-        private async Task<bool> ApplyModifications()
-        {
-            const string LOG_IDENT = "Bootstrapper::ApplyModifications";
-
-            bool success = true;
-
-            SetStatus(Strings.Bootstrapper_Status_ApplyingModifications);
-
-            // handle file mods
-            App.Logger.WriteLine(LOG_IDENT, "Checking file mods...");
-
-            // manifest has been moved to State.json
-            File.Delete(Path.Combine(Paths.Base, "ModManifest.txt"));
-
-            List<string> modFolderFiles = new();
-
-            Directory.CreateDirectory(Paths.Modifications);
-
-            // check custom font mod
-            // instead of replacing the fonts themselves, we'll just alter the font family manifests
-
-            string modFontFamiliesFolder = Path.Combine(Paths.Modifications, "content\\fonts\\families");
-
-            if (File.Exists(Paths.CustomFont))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Begin font check");
-
-                Directory.CreateDirectory(modFontFamiliesFolder);
-
-                const string path = "rbxasset://fonts/CustomFont.ttf";
-
-                // lets make sure the content/fonts/families path exists in the version directory
-                string contentFolder = Path.Combine(_latestVersionDirectory, "content");
-                Directory.CreateDirectory(contentFolder);
-
-                string fontsFolder = Path.Combine(contentFolder, "fonts");
-                Directory.CreateDirectory(fontsFolder);
-
-                string familiesFolder = Path.Combine(fontsFolder, "families");
-                Directory.CreateDirectory(familiesFolder);
-
-                foreach (string jsonFilePath in Directory.GetFiles(familiesFolder))
-                {
-                    string jsonFilename = Path.GetFileName(jsonFilePath);
-                    string modFilepath = Path.Combine(modFontFamiliesFolder, jsonFilename);
-
-                    if (File.Exists(modFilepath))
-                        continue;
-
-                    App.Logger.WriteLine(LOG_IDENT, $"Setting font for {jsonFilename}");
-
-                    var fontFamilyData = JsonSerializer.Deserialize<FontFamily>(File.ReadAllText(jsonFilePath));
-
-                    if (fontFamilyData is null)
-                        continue;
-
-                    bool shouldWrite = false;
-
-                    foreach (var fontFace in fontFamilyData.Faces)
-                    {
-                        if (fontFace.AssetId != path)
-                        {
-                            fontFace.AssetId = path;
-                            shouldWrite = true;
-                        }
-                    }
-
-                    if (shouldWrite)
-                        File.WriteAllText(modFilepath, JsonSerializer.Serialize(fontFamilyData, new JsonSerializerOptions { WriteIndented = true }));
-                }
-
-                App.Logger.WriteLine(LOG_IDENT, "End font check");
-            }
-            else if (Directory.Exists(modFontFamiliesFolder))
-            {
-                Directory.Delete(modFontFamiliesFolder, true);
-            }
-
-            foreach (string file in Directory.GetFiles(Paths.Modifications, "*.*", SearchOption.AllDirectories))
-            {
-                if (_cancelTokenSource.IsCancellationRequested)
-                    return true;
-
-                // get relative directory path
-                string relativeFile = file.Substring(Paths.Modifications.Length + 1);
-
-                // v1.7.0 - README has been moved to the preferences menu now
-                if (relativeFile == "README.txt")
-                {
-                    File.Delete(file);
-                    continue;
-                }
-
-                if (!App.Settings.Prop.UseFastFlagManager && String.Equals(relativeFile, "ClientSettings\\ClientAppSettings.json", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                if (relativeFile.EndsWith(".lock"))
-                    continue;
-
-                modFolderFiles.Add(relativeFile);
-
-                string fileModFolder = Path.Combine(Paths.Modifications, relativeFile);
-                string fileVersionFolder = Path.Combine(_latestVersionDirectory, relativeFile);
-
-                if (File.Exists(fileVersionFolder) && MD5Hash.FromFile(fileModFolder) == MD5Hash.FromFile(fileVersionFolder))
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"{relativeFile} already exists in the version folder, and is a match");
-                    continue;
-                }
-
-                Directory.CreateDirectory(Path.GetDirectoryName(fileVersionFolder)!);
-
-                Filesystem.AssertReadOnly(fileVersionFolder);
-                try
-                {
-                    File.Copy(fileModFolder, fileVersionFolder, true);
-                    Filesystem.AssertReadOnly(fileVersionFolder);
-                    App.Logger.WriteLine(LOG_IDENT, $"{relativeFile} has been copied to the version folder");
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Failed to apply modification ({relativeFile})");
-                    App.Logger.WriteException(LOG_IDENT, ex);
-                    success = false;
-                }
-            }
-
-            // the manifest is primarily here to keep track of what files have been
-            // deleted from the modifications folder, so that we know when to restore the original files from the downloaded packages
-            // now check for files that have been deleted from the mod folder according to the manifest
-
-            var fileRestoreMap = new Dictionary<string, List<string>>();
-
-            foreach (string fileLocation in App.RobloxState.Prop.ModManifest)
-            {
-                if (modFolderFiles.Contains(fileLocation))
-                    continue;
-
-                var packageMapEntry = AppData.PackageDirectoryMap.SingleOrDefault(x => !String.IsNullOrEmpty(x.Value) && fileLocation.StartsWith(x.Value));
-                string packageName = packageMapEntry.Key;
-
-                // package doesn't exist, likely mistakenly placed file
-                if (String.IsNullOrEmpty(packageName))
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"{fileLocation} was removed as a mod but does not belong to a package");
-
-                    string versionFileLocation = Path.Combine(_latestVersionDirectory, fileLocation);
-
-                    if (File.Exists(versionFileLocation))
-                        File.Delete(versionFileLocation);
-
-                    continue;
-                }
-
-                string fileName = fileLocation.Substring(packageMapEntry.Value.Length);
-
-                if (!fileRestoreMap.ContainsKey(packageName))
-                    fileRestoreMap[packageName] = new();
-
-                fileRestoreMap[packageName].Add(fileName);
-
-                App.Logger.WriteLine(LOG_IDENT, $"{fileLocation} was removed as a mod, restoring from {packageName}");
-            }
-
-            foreach (var entry in fileRestoreMap)
-            {
-                var package = _versionPackageManifest.Find(x => x.Name == entry.Key);
-
-                if (package is not null)
-                {
-                    if (_cancelTokenSource.IsCancellationRequested)
-                        return true;
-
-                    await DownloadPackage(package);
-                    ExtractPackage(package, entry.Value);
-                }
-            }
-
-            // make sure we're not overwriting a new update
-            // if we're the background update process, always overwrite
-            if (App.LaunchSettings.BackgroundUpdaterFlag.Active || !App.RobloxState.HasFileOnDiskChanged())
-            {
-                App.RobloxState.Prop.ModManifest = modFolderFiles;
-                App.RobloxState.Save();
-            }
-            else
-            {
-                App.Logger.WriteLine(LOG_IDENT, "RobloxState disk mismatch, not saving ModManifest");
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, $"Finished checking file mods");
-
-            if (!success)
-                App.Logger.WriteLine(LOG_IDENT, "Failed to apply all modifications");
-
-            return success;
-        }
-
-        private async Task DownloadPackage(Package package)
-        {
-            string LOG_IDENT = $"Bootstrapper::DownloadPackage.{package.Name}";
-            
-            if (_cancelTokenSource.IsCancellationRequested)
-                return;
-
-            Directory.CreateDirectory(Paths.Downloads);
-
-            string packageUrl = Deployment.GetLocation($"/{_latestVersionGuid}-{package.Name}");
-            string robloxPackageLocation = Path.Combine(Paths.LocalAppData, "Roblox", "Downloads", package.Signature);
-
-            if (File.Exists(package.DownloadPath))
-            {
-                var file = new FileInfo(package.DownloadPath);
-
-                string calculatedMD5 = MD5Hash.FromFile(package.DownloadPath);
-
-                if (calculatedMD5 != package.Signature)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Package is corrupted ({calculatedMD5} != {package.Signature})! Deleting and re-downloading...");
-                    file.Delete();
-                }
-                else
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Package is already downloaded, skipping...");
-
-                    _totalDownloadedBytes += package.PackedSize;
-                    UpdateProgressBar();
-
-                    return;
-                }
-            }
-            else if (File.Exists(robloxPackageLocation))
-            {
-                // let's cheat! if the stock bootstrapper already previously downloaded the file,
-                // then we can just copy the one from there
-
-                App.Logger.WriteLine(LOG_IDENT, $"Found existing copy at '{robloxPackageLocation}'! Copying to Downloads folder...");
-                File.Copy(robloxPackageLocation, package.DownloadPath);
-
-                _totalDownloadedBytes += package.PackedSize;
-                UpdateProgressBar();
-
-                return;
-            }
-
-            if (File.Exists(package.DownloadPath))
-                return;
-
-            const int maxTries = 5;
-
-            App.Logger.WriteLine(LOG_IDENT, "Downloading...");
-
-            var buffer = new byte[4096];
-
-            for (int i = 1; i <= maxTries; i++)
-            {
-                if (_cancelTokenSource.IsCancellationRequested)
-                    return;
-
-                int totalBytesRead = 0;
-
-                try
-                {
-                    var response = await App.HttpClient.GetAsync(packageUrl, HttpCompletionOption.ResponseHeadersRead, _cancelTokenSource.Token);
-                    await using var stream = await response.Content.ReadAsStreamAsync(_cancelTokenSource.Token);
-                    await using var fileStream = new FileStream(package.DownloadPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete);
-
-                    while (true)
-                    {
-                        if (_cancelTokenSource.IsCancellationRequested)
-                        {
-                            stream.Close();
-                            fileStream.Close();
-                            return;
-                        }
-
-                        int bytesRead = await stream.ReadAsync(buffer, _cancelTokenSource.Token);
-
-                        if (bytesRead == 0)
-                            break;
-
-                        totalBytesRead += bytesRead;
-
-                        await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), _cancelTokenSource.Token);
-
-                        _totalDownloadedBytes += bytesRead;
-                        UpdateProgressBar();
-                    }
-
-                    string hash = MD5Hash.FromStream(fileStream);
-
-                    if (hash != package.Signature)
-                        throw new ChecksumFailedException($"Failed to verify download of {packageUrl}\n\nExpected hash: {package.Signature}\nGot hash: {hash}");
-
-                    App.Logger.WriteLine(LOG_IDENT, $"Finished downloading! ({totalBytesRead} bytes total)");
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"An exception occurred after downloading {totalBytesRead} bytes. ({i}/{maxTries})");
-                    App.Logger.WriteException(LOG_IDENT, ex);
-
-                    if (ex.GetType() == typeof(ChecksumFailedException))
-                    {
-                        App.SendStat("packageDownloadState", "httpFail");
-
-                        Frontend.ShowConnectivityDialog(
-                            Strings.Dialog_Connectivity_UnableToDownload,
-                            String.Format(Strings.Dialog_Connectivity_UnableToDownloadReason, "[https://bloxstraplabs.com/wiki/help/bloxstrap-cannot-download-roblox/](https://bloxstraplabs.com/wiki/help/bloxstrap-cannot-download-roblox/)"),
-                            MessageBoxImage.Error,
-                            ex
-                        );
-
-                        App.Terminate(ErrorCode.ERROR_CANCELLED);
-                    }
-                    else if (i >= maxTries)
-                        throw;
-
-                    if (File.Exists(package.DownloadPath))
-                        File.Delete(package.DownloadPath);
-
-                    _totalDownloadedBytes -= totalBytesRead;
-                    UpdateProgressBar();
-
-                    // attempt download over HTTP
-                    // this isn't actually that unsafe - signatures were fetched earlier over HTTPS
-                    // so we've already established that our signatures are legit, and that there's very likely no MITM anyway
-                    if (ex.GetType() == typeof(IOException) && !packageUrl.StartsWith("http://"))
-                    {
-                        App.Logger.WriteLine(LOG_IDENT, "Retrying download over HTTP...");
-                        packageUrl = packageUrl.Replace("https://", "http://");
-                    }
-                }
-            }
-        }
-
-        private void ExtractPackage(Package package, List<string>? files = null)
-        {
-            const string LOG_IDENT = "Bootstrapper::ExtractPackage";
-
-            string? packageDir = AppData.PackageDirectoryMap.GetValueOrDefault(package.Name);
-
-            if (packageDir is null)
-            {
-                App.Logger.WriteLine(LOG_IDENT, $"WARNING: {package.Name} was not found in the package map!");
-                return;
-            }
-
-            string packageFolder = Path.Combine(_latestVersionDirectory, packageDir);
-            string? fileFilter = null;
-
-            // for sharpziplib, each file in the filter needs to be a regex
-            if (files is not null)
-            {
-                var regexList = new List<string>();
-
-                foreach (string file in files)
-                    regexList.Add("^" + file.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)") + "$");
-
-                fileFilter = String.Join(';', regexList);
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, $"Extracting {package.Name}...");
-
-            var fastZip = new FastZip(_fastZipEvents);
-
-            fastZip.ExtractZip(package.DownloadPath, packageFolder, fileFilter);
-
-            App.Logger.WriteLine(LOG_IDENT, $"Finished extracting {package.Name}");
-        }
-        #endregion
-    }
+	private string _latestVersionDirectory;
+
+	private PackageManifest _versionPackageManifest;
+
+	private bool _isInstalling;
+
+	private double _progressIncrement;
+
+	private double _taskbarProgressIncrement;
+
+	private double _taskbarProgressMaximum;
+
+	private long _totalDownloadedBytes;
+
+	private CancellationTokenSource? _optimizationCts;
+
+	private Thread _monitorThread;
+
+	private bool _running;
+
+	private bool _noConnection;
+
+	private AsyncMutex? _mutex;
+
+	private int _appPid;
+
+	private int totalPackageSize;
+
+	public IBootstrapperDialog? Dialog;
+
+	private Process? _robloxProcess;
+
+	private System.Threading.Timer? _gcTimer;
+
+	private System.Threading.Timer? _processOptimizerTimer;
+
+	private Stopwatch? _downloadStopwatch;
+
+	private static readonly HttpClient _http = new HttpClient(new HttpClientHandler
+	{
+		AllowAutoRedirect = true
+	})
+	{
+		Timeout = TimeSpan.FromSeconds(7.0)
+	};
+
+	private nint _originalAffinity;
+
+	private ProcessPriorityClass _originalPriority;
+
+	private static readonly float CpuHighThreshold = 80f;
+
+	private static readonly float CpuLowThreshold = 20f;
+
+	private static readonly float MemoryHighThreshold = 0.7f;
+
+	private static readonly int MinWorkingSetMB = 50;
+
+	private bool _mustUpgrade
+	{
+		get
+		{
+			if (!string.IsNullOrEmpty(AppData.State.VersionGuid))
+			{
+				return !File.Exists(AppData.ExecutablePath);
+			}
+			return true;
+		}
+	}
+
+	public bool IsStudioLaunch => _launchMode != LaunchMode.Player;
+
+	public Bootstrapper(LaunchMode launchMode)
+	{
+		_launchMode = launchMode;
+		FastZipEvents fastZipEvents = _fastZipEvents;
+		fastZipEvents.FileFailure = (FileFailureHandler)Delegate.Combine(fastZipEvents.FileFailure, (FileFailureHandler)delegate(object _, ScanFailureEventArgs e)
+		{
+			throw e.Exception;
+		});
+		FastZipEvents fastZipEvents2 = _fastZipEvents;
+		fastZipEvents2.DirectoryFailure = (DirectoryFailureHandler)Delegate.Combine(fastZipEvents2.DirectoryFailure, (DirectoryFailureHandler)delegate(object _, ScanFailureEventArgs e)
+		{
+			throw e.Exception;
+		});
+		FastZipEvents fastZipEvents3 = _fastZipEvents;
+		fastZipEvents3.ProcessFile = (ProcessFileHandler)Delegate.Combine(fastZipEvents3.ProcessFile, (ProcessFileHandler)delegate(object _, ScanEventArgs e)
+		{
+			e.ContinueRunning = !_cancelTokenSource.IsCancellationRequested;
+		});
+		IAppData appData2;
+		if (!IsStudioLaunch)
+		{
+			IAppData appData = new RobloxPlayerData();
+			appData2 = appData;
+		}
+		else
+		{
+			IAppData appData = new RobloxStudioData();
+			appData2 = appData;
+		}
+		AppData = appData2;
+		Deployment.BinaryType = AppData.BinaryType;
+	}
+
+	[DllImport("kernel32.dll")]
+	private static extern bool SetProcessWorkingSetSize(nint procHandle, int min, int max);
+
+	private void SetStatus(string message)
+	{
+		App.Logger.WriteLine("Bootstrapper::SetStatus", message);
+		message = message.Replace("{product}", AppData.ProductName);
+		if (Dialog != null)
+		{
+			Dialog.Message = message;
+		}
+	}
+
+	private void UpdateProgressBar()
+	{
+		if (Dialog != null)
+		{
+			if (_totalDownloadedBytes <= 0 || _progressIncrement <= 0.0)
+			{
+				Dialog.ProgressValue = 0;
+				Dialog.TaskbarProgressValue = 0.0;
+				return;
+			}
+			int value = (int)Math.Floor(_progressIncrement * (double)_totalDownloadedBytes);
+			value = Math.Clamp(value, 0, 10000);
+			Dialog.ProgressValue = value;
+			double value2 = _taskbarProgressIncrement * (double)_totalDownloadedBytes;
+			value2 = Math.Clamp(value2, 0.0, _taskbarProgressMaximum);
+			Dialog.TaskbarProgressValue = value2;
+		}
+	}
+
+	private void HandleConnectionError(Exception exception)
+	{
+		if (exception == null)
+		{
+			App.Logger.WriteLine("Bootstrapper::HandleConnectionError", "HandleConnectionError called with null exception.");
+			return;
+		}
+		if (exception is AggregateException ex)
+		{
+			exception = ex.InnerException ?? ex;
+		}
+		if (exception is HttpRequestException { StatusCode: var statusCode } && statusCode == HttpStatusCode.Forbidden)
+		{
+			App.Logger.WriteLine("Bootstrapper::HandleConnectionError", "Encountered 403 Forbidden — defaulting to 'production' channel and retrying.");
+			try
+			{
+				Deployment.Channel = "production";
+				_noConnection = false;
+				App.Logger.WriteLine("Bootstrapper::HandleConnectionError", "Switched to Deployment.Channel='" + Deployment.Channel + "'");
+				return;
+			}
+			catch (Exception value)
+			{
+				App.Logger.WriteLine("Bootstrapper::HandleConnectionError", $"Failed to set fallback channel: {value}");
+				return;
+			}
+		}
+		_noConnection = true;
+		App.Logger.WriteLine("Bootstrapper::HandleConnectionError", "Connectivity check failed");
+		App.Logger.WriteException("Bootstrapper::HandleConnectionError", exception);
+		string text = Strings.Dialog_Connectivity_BadConnection ?? "Connection failed.";
+		if (exception is HttpRequestException && exception.InnerException == null)
+		{
+			text = string.Format(Strings.Dialog_Connectivity_RobloxDown ?? "Roblox may be down. See {0}", "[status.roblox.com](https://status.roblox.com)");
+		}
+		text = ((!_mustUpgrade) ? (text + "\n\n" + (Strings.Dialog_Connectivity_RobloxUpgradeSkip ?? "You can skip the upgrade.")) : (text + "\n\n" + (Strings.Dialog_Connectivity_RobloxUpgradeNeeded ?? "Upgrade required.") + "\n\n" + (Strings.Dialog_Connectivity_TryAgainLater ?? "Try again later.")));
+		string title = string.Format(Strings.Dialog_Connectivity_UnableToConnect ?? "Unable to connect to {0}", "Roblox");
+		try
+		{
+			Frontend.ShowConnectivityDialog(title, text, _mustUpgrade ? MessageBoxImage.Hand : MessageBoxImage.Exclamation, exception);
+		}
+		catch (Exception value2)
+		{
+			App.Logger.WriteLine("Bootstrapper::HandleConnectionError", $"Failed to show connectivity dialog: {value2}");
+		}
+		if (_mustUpgrade)
+		{
+			App.Terminate(ErrorCode.ERROR_CANCELLED);
+		}
+	}
+
+	public async Task Run()
+	{
+		App.Logger.WriteLine("Bootstrapper::Run", "Running bootstrapper");
+		if (Dialog != null)
+		{
+			Dialog.CancelEnabled = true;
+		}
+		SetStatus(Strings.Bootstrapper_Status_Connecting);
+		Exception ex = await Deployment.InitializeConnectivity();
+		App.Logger.WriteLine("Bootstrapper::Run", "Connectivity check finished");
+		if (ex != null)
+		{
+			HandleConnectionError(ex);
+		}
+		if (App.Settings.Prop.CheckForUpdates && !App.LaunchSettings.UpgradeFlag.Active)
+		{
+			string text = await GithubUpdater.GetLatestVersionTagAsync();
+			if (!string.IsNullOrEmpty(text))
+			{
+				App.Logger.WriteLine("Bootstrapper::Run", "Latest GitHub release tag: " + text);
+				string text2 = text.TrimStart('v', 'V');
+				string text3 = (App.Version = (string.IsNullOrWhiteSpace(AppData.State.VersionGuid) ? "0.0.0" : AppData.State.VersionGuid.Trim()));
+				if (IsNewerVersion(text3, text2))
+				{
+					App.Logger.WriteLine("Bootstrapper::Run", "New version detected! Local: " + text3 + ", Remote: " + text2);
+					SetStatus("Updating to v" + text2 + "...");
+					if (await GithubUpdater.DownloadAndInstallUpdate(text))
+					{
+						App.Logger.WriteLine("Bootstrapper::Run", "Update installed successfully — restarting Voidstrap...");
+						RestartApplication();
+						return;
+					}
+					App.Logger.WriteLine("Bootstrapper::Run", "Update failed — continuing without updating.");
+				}
+				else
+				{
+					App.Logger.WriteLine("Bootstrapper::Run", "Already up to date.");
+				}
+			}
+		}
+		bool mutexExists = false;
+		try
+		{
+			using (Mutex.OpenExisting("Voidstrap-Bootstrapper"))
+			{
+				App.Logger.WriteLine("Bootstrapper::Run", "Voidstrap-Bootstrapper mutex exists, waiting...");
+				SetStatus(Strings.Bootstrapper_Status_WaitingOtherInstances);
+				mutexExists = true;
+			}
+		}
+		catch (WaitHandleCannotBeOpenedException)
+		{
+		}
+		catch (Exception value)
+		{
+			App.Logger.WriteLine("Bootstrapper::Run", $"Unexpected error checking mutex: {value}");
+		}
+		await using AsyncMutex mutex = new AsyncMutex(initiallyOwned: false, "Voidstrap-Bootstrapper");
+		await mutex.AcquireAsync(_cancelTokenSource.Token);
+		_mutex = mutex;
+		if (mutexExists)
+		{
+			App.Settings.Load();
+			App.State.Load();
+		}
+		if (!_noConnection)
+		{
+			try
+			{
+				await GetLatestVersionInfo();
+			}
+			catch (Exception exception)
+			{
+				HandleConnectionError(exception);
+			}
+		}
+		if (!_noConnection)
+		{
+			if (AppData.State.VersionGuid != _latestVersionGuid || _mustUpgrade)
+			{
+				await UpgradeRoblox();
+			}
+			if (_cancelTokenSource.IsCancellationRequested)
+			{
+				return;
+			}
+			await ApplyModifications();
+		}
+		if (IsStudioLaunch)
+		{
+			WindowsRegistry.RegisterStudio();
+		}
+		else
+		{
+			WindowsRegistry.RegisterPlayer();
+		}
+		await mutex.ReleaseAsync();
+		if (!App.LaunchSettings.NoLaunchFlag.Active && !_cancelTokenSource.IsCancellationRequested)
+		{
+			await StartRoblox();
+		}
+		Dialog?.CloseBootstrapper();
+	}
+
+	private void RestartApplication()
+	{
+		try
+		{
+			string processPath = Environment.ProcessPath;
+			Process.Start(new ProcessStartInfo
+			{
+				FileName = processPath,
+				UseShellExecute = true
+			});
+			Environment.Exit(0);
+		}
+		catch (Exception value)
+		{
+			App.Logger.WriteLine("Bootstrapper::Restart", $"Failed to restart: {value}");
+		}
+	}
+
+	private static bool IsNewerVersion(string _, string latestVersion)
+	{
+		if (!App.Settings.Prop.CheckForUpdates)
+		{
+			return false;
+		}
+		string text = Assembly.GetExecutingAssembly().GetName().Version.ToString();
+		Console.WriteLine("Current app version: " + text);
+		latestVersion = latestVersion.TrimStart('v', 'V');
+		App.Logger.WriteLine("IsNewerVersion", $"Local: '{text}', GitHub tag: '{latestVersion}'");
+		if (Version.TryParse(text, out Version result) && Version.TryParse(latestVersion, out Version result2))
+		{
+			App.Logger.WriteLine("IsNewerVersion", $"Parsed Local: {result}, Latest: {result2}");
+			return result2 > result;
+		}
+		return string.Compare(latestVersion, text, StringComparison.OrdinalIgnoreCase) > 0;
+	}
+
+	private async Task GetLatestVersionInfo()
+	{
+		App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", "Initializing GetLatestVersionInfo...");
+		try
+		{
+			App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", "Fetching client version info for channel: " + Deployment.Channel);
+			ClientVersion clientVersion;
+			try
+			{
+				clientVersion = await Deployment.GetInfo(Deployment.Channel);
+			}
+			catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
+			{
+				App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", "403 on " + Deployment.Channel + " — switching to default channel.");
+				Deployment.Channel = "production";
+				clientVersion = await Deployment.GetInfo(Deployment.Channel);
+			}
+			catch (Exception value)
+			{
+				App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", $"Error fetching client version: {value}");
+				App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", "Falling back to default channel.");
+				Deployment.Channel = "production";
+				clientVersion = await Deployment.GetInfo(Deployment.Channel);
+			}
+			_latestVersionGuid = clientVersion.VersionGuid;
+			_latestVersionDirectory = Path.Combine(Paths.Versions, _latestVersionGuid);
+			string text = "https://setup.rbxcdn.com/" + _latestVersionGuid + "-rbxPkgManifest.txt";
+			App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", "Downloading manifest from " + text);
+			try
+			{
+				_versionPackageManifest = new PackageManifest(await App.HttpClient.GetStringAsync(text));
+				App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", $"Manifest successfully downloaded with {_versionPackageManifest.Count} entries.");
+			}
+			catch (HttpRequestException ex2)
+			{
+				App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", $"Failed to download manifest: {ex2.StatusCode} — falling back to production manifest.");
+				try
+				{
+					Deployment.Channel = "production";
+					string text2 = "https://setup.rbxcdn.com/" + _latestVersionGuid + "-rbxPkgManifest.txt";
+					App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", "Retrying manifest from " + text2);
+					_versionPackageManifest = new PackageManifest(await App.HttpClient.GetStringAsync(text2));
+					App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", $"Fallback manifest downloaded with {_versionPackageManifest.Count} entries.");
+				}
+				catch (Exception value2)
+				{
+					App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", $"Fallback manifest failed: {value2}");
+					_versionPackageManifest = new PackageManifest("");
+				}
+			}
+		}
+		catch (Exception value3)
+		{
+			App.Logger.WriteLine("Bootstrapper::GetLatestVersionInfo", $"Critical failure in GetLatestVersionInfo: {value3}");
+			_versionPackageManifest = new PackageManifest("");
+		}
+	}
+
+	private void StartMemoryAndProcessOptimizer()
+	{
+		_gcTimer = new System.Threading.Timer(delegate
+		{
+			try
+			{
+				GC.Collect();
+				GC.WaitForPendingFinalizers();
+				GC.Collect();
+				App.Logger.WriteLine("MemoryCleaner", $"GC ran at {DateTime.Now}");
+			}
+			catch (Exception value)
+			{
+				App.Logger.WriteLine("MemoryCleaner", $"Error during GC: {value}");
+			}
+		}, null, TimeSpan.Zero, TimeSpan.FromSeconds(3.0));
+		_processOptimizerTimer = new System.Threading.Timer(delegate
+		{
+			try
+			{
+				if (_robloxProcess != null && !_robloxProcess.HasExited)
+				{
+					_robloxProcess.PriorityClass = ProcessPriorityClass.BelowNormal;
+					SetProcessWorkingSetSize(_robloxProcess.Handle, -1, -1);
+					_robloxProcess.Refresh();
+					App.Logger.WriteLine("ProcessOptimizer", $"Optimized Roblox PID {_robloxProcess.Id} at {DateTime.Now}");
+				}
+			}
+			catch (Exception value)
+			{
+				App.Logger.WriteLine("ProcessOptimizer", $"Error optimizing Roblox: {value}");
+			}
+		}, null, TimeSpan.FromSeconds(3.0), TimeSpan.FromSeconds(3.0));
+	}
+
+	private void StopMemoryAndProcessOptimizer()
+	{
+		_gcTimer?.Dispose();
+		_gcTimer = null;
+		_processOptimizerTimer?.Dispose();
+		_processOptimizerTimer = null;
+	}
+
+	private async Task StartRoblox(CancellationToken ct = default(CancellationToken))
+	{
+		SetStatus(Strings.Bootstrapper_Status_Starting);
+		try
+		{
+			StartMemoryAndProcessOptimizer();
+			if (_launchMode == LaunchMode.Player && (App.Settings.Prop?.ForceRobloxLanguage ?? false))
+			{
+				Match match = Regex.Match(_launchCommandLine ?? string.Empty, "gameLocale:([a-zA-Z_-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+				if (match.Success && match.Groups.Count > 1)
+				{
+					string value = match.Groups[1].Value;
+					_launchCommandLine = Regex.Replace(_launchCommandLine ?? string.Empty, "robloxLocale:[a-zA-Z_-]+", "robloxLocale:" + value, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+				}
+			}
+			ProcessStartInfo processStartInfo = new ProcessStartInfo
+			{
+				FileName = AppData.ExecutablePath,
+				Arguments = (_launchCommandLine ?? string.Empty),
+				WorkingDirectory = AppData.Directory,
+				UseShellExecute = false
+			};
+			if (_launchMode == LaunchMode.Player && ShouldRunAsAdmin())
+			{
+				processStartInfo.Verb = "runas";
+				processStartInfo.UseShellExecute = true;
+			}
+			if (_launchMode == LaunchMode.StudioAuth)
+			{
+				Process.Start(processStartInfo);
+				return;
+			}
+			string path = Path.Combine(Paths.LocalAppData, "Roblox");
+			string rbxLogDir = Path.Combine(path, "logs");
+			Directory.CreateDirectory(rbxLogDir);
+			AutoResetEvent logCreatedEvent = new AutoResetEvent(initialState: false);
+			try
+			{
+				CancellationTokenSource ctsWatcher = CancellationTokenSource.CreateLinkedTokenSource(ct);
+				try
+				{
+					string logFileName = null;
+					using FileSystemWatcher logWatcher = new FileSystemWatcher(rbxLogDir, "*.log")
+					{
+						NotifyFilter = (NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.CreationTime),
+						IncludeSubdirectories = false,
+						EnableRaisingEvents = true
+					};
+					FileSystemEventHandler onCreated = delegate(object _, FileSystemEventArgs e)
+					{
+						Task.Run(async delegate
+						{
+							for (int i = 0; i < 10; i++)
+							{
+								try
+								{
+									if (File.Exists(e.FullPath))
+									{
+										logFileName = e.FullPath;
+										logCreatedEvent.Set();
+										break;
+									}
+								}
+								catch
+								{
+								}
+								await Task.Delay(100, ctsWatcher.Token).ConfigureAwait(continueOnCapturedContext: false);
+							}
+						}, ctsWatcher.Token);
+					};
+					RenamedEventHandler onRenamed = delegate(object _, RenamedEventArgs e)
+					{
+						if (Path.GetExtension(e.FullPath).Equals(".log", StringComparison.OrdinalIgnoreCase))
+						{
+							logFileName = e.FullPath;
+							logCreatedEvent.Set();
+						}
+					};
+					ErrorEventHandler onError = delegate(object _, ErrorEventArgs err)
+					{
+						App.Logger.WriteLine("Bootstrapper::StartRoblox", "Log watcher error: " + err.GetException().Message);
+						logCreatedEvent.Set();
+					};
+					logWatcher.Created += onCreated;
+					logWatcher.Renamed += onRenamed;
+					logWatcher.Error += onError;
+					try
+					{
+						_robloxProcess = Process.Start(processStartInfo) ?? throw new InvalidOperationException("Failed to start Roblox process. Please retry.");
+						_appPid = _robloxProcess.Id;
+						Task.Run(() => TryApplyPriorityAsync(_robloxProcess, "Bootstrapper::StartRoblox", ct), ct);
+						try
+						{
+							_robloxProcess.WaitForInputIdle(1000);
+						}
+						catch
+						{
+						}
+						if (App.Settings.Prop?.OptimizeRoblox ?? false)
+						{
+							ApplyRuntimeOptimizations(_robloxProcess);
+							StartContinuousRobloxOptimization();
+						}
+						if (App.Settings.Prop?.OverClockGPU ?? false)
+						{
+							StartAggressiveGpuPerf("Bootstrapper::StartRoblox");
+						}
+						if (App.Settings.Prop?.IsBetterServersEnabled ?? false)
+						{
+							ApplyOptimizations(_robloxProcess);
+						}
+						if (App.Settings.Prop?.OverClockCPU ?? false)
+						{
+							ApplyOverclock(_robloxProcess);
+						}
+						if (App.Settings.Prop?.DX12Like ?? false)
+						{
+							RobloxDx12Optimizer.OptimizerOptions options = new RobloxDx12Optimizer.OptimizerOptions
+							{
+								EnableHighResTimer = true,
+								HighResMillis = 1u,
+								OverrideAffinity = true,
+								AffinityMask = ulong.MaxValue,
+								PriorityClass = ProcessPriorityClass.High,
+								WorkingSetMinMB = 128,
+								WorkingSetMaxMB = 2048,
+								BoostThreads = true,
+								ProbeVendorAndDx = true,
+								SafeMode = false
+							};
+							RobloxDx12Optimizer.Start(2000, options);
+						}
+						if (App.Settings.Prop?.MultiAccount ?? false)
+						{
+							RobloxMemoryCleaner.CleanAllRobloxMemory();
+						}
+					}
+					catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+					{
+						return;
+					}
+					catch (Exception value2)
+					{
+						App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Roblox start failed: {value2}");
+						throw;
+					}
+					App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Started Roblox (PID {_appPid}), waiting for log file");
+					using (CancellationTokenSource delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+					{
+						if (!(await Task.Run(() => logCreatedEvent.WaitOne(TimeSpan.FromSeconds(35.0)), delayCts.Token)) || string.IsNullOrEmpty(logFileName))
+						{
+							try
+							{
+								logFileName = Directory.EnumerateFiles(rbxLogDir, "*.log").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+							}
+							catch (Exception ex2)
+							{
+								App.Logger.WriteLine("Bootstrapper::StartRoblox", "Log enumeration failed: " + ex2.Message);
+							}
+						}
+					}
+					logWatcher.EnableRaisingEvents = false;
+					ctsWatcher.Cancel();
+					logWatcher.Created -= onCreated;
+					logWatcher.Renamed -= onRenamed;
+					logWatcher.Error -= onError;
+					if (string.IsNullOrEmpty(logFileName))
+					{
+						App.Logger.WriteLine("Bootstrapper::StartRoblox", "Unable to identify log file");
+						Frontend.ShowPlayerErrorDialog();
+						return;
+					}
+					App.Logger.WriteLine("Bootstrapper::StartRoblox", "Got log file as " + logFileName);
+					_mutex?.ReleaseAsync();
+					if (IsStudioLaunch)
+					{
+						return;
+					}
+					List<int> autoclosePids = new List<int>();
+					IEnumerable<CustomIntegration> enumerable = App.Settings.Prop?.CustomIntegrations;
+					foreach (CustomIntegration item in (enumerable ?? Enumerable.Empty<CustomIntegration>()).Where((CustomIntegration i) => !i.SpecifyGame))
+					{
+						try
+						{
+							if (string.IsNullOrWhiteSpace(item.Location) || !File.Exists(item.Location))
+							{
+								App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Integration missing: '{item.Name}' ({item.Location})");
+								continue;
+							}
+							App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Launching integration '{item.Name}' ({item.Location})");
+							Process process = Process.Start(new ProcessStartInfo
+							{
+								FileName = item.Location,
+								Arguments = (item.LaunchArgs ?? string.Empty).Replace("\r\n", " "),
+								WorkingDirectory = Path.GetDirectoryName(item.Location),
+								UseShellExecute = true
+							});
+							if (process != null && item.AutoClose)
+							{
+								autoclosePids.Add(process.Id);
+							}
+						}
+						catch (Exception ex3)
+						{
+							App.Logger.WriteLine("Bootstrapper::StartRoblox", "Failed to launch '" + item.Name + "': " + ex3.Message);
+						}
+					}
+					if (App.Settings.Prop.DisableCrash)
+					{
+						await Task.Delay(800, ct).ConfigureAwait(continueOnCapturedContext: false);
+						try
+						{
+							Process[] processesByName = Process.GetProcessesByName("RobloxCrashHandler");
+							if (processesByName.Length == 0)
+							{
+								App.Logger.WriteLine("Bootstrapper::StartRoblox", "No CrashHandler processes found — nothing to disable.");
+							}
+							Process[] array = processesByName;
+							foreach (Process process2 in array)
+							{
+								try
+								{
+									if (process2.HasExited)
+									{
+										continue;
+									}
+									App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Disabling RobloxCrashHandler PID={process2.Id}, Path={process2.MainModule?.FileName}");
+									try
+									{
+										process2.CloseMainWindow();
+										if (process2.WaitForExit(1000))
+										{
+											App.Logger.WriteLine("Bootstrapper::StartRoblox", $"CrashHandler {process2.Id} closed gracefully.");
+											continue;
+										}
+									}
+									catch
+									{
+									}
+									try
+									{
+										process2.Kill(entireProcessTree: true);
+										process2.WaitForExit(2000);
+										App.Logger.WriteLine("Bootstrapper::StartRoblox", $"CrashHandler {process2.Id} terminated.");
+									}
+									catch (Win32Exception ex4)
+									{
+										App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Access denied killing CrashHandler {process2.Id}: {ex4.Message}");
+									}
+									catch (InvalidOperationException)
+									{
+									}
+									catch (Exception ex6)
+									{
+										App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Unexpected kill error for CrashHandler {process2.Id}: {ex6.Message}");
+									}
+								}
+								finally
+								{
+									try
+									{
+										process2.Dispose();
+									}
+									catch
+									{
+									}
+								}
+							}
+						}
+						catch (Exception ex7)
+						{
+							App.Logger.WriteLine("Bootstrapper::StartRoblox", "CrashHandler disable routine failed: " + ex7.Message);
+						}
+					}
+					if ((App.Settings?.Prop.EnableActivityTracking ?? false) || (App.LaunchSettings.TestModeFlag?.Active ?? false) || autoclosePids.Any())
+					{
+						using InterProcessLock interProcessLock = new InterProcessLock("Watcher", TimeSpan.FromSeconds(5.0));
+						WatcherData value3 = new WatcherData
+						{
+							ProcessId = _appPid,
+							LogFile = logFileName,
+							AutoclosePids = autoclosePids
+						};
+						string value4 = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value3)));
+						StringBuilder stringBuilder = new StringBuilder().Append("-watcher \"").Append(value4).Append('"');
+						if (App.LaunchSettings.TestModeFlag?.Active ?? false)
+						{
+							stringBuilder.Append(" -testmode");
+						}
+						if (interProcessLock.IsAcquired)
+						{
+							Process.Start(Paths.Process, stringBuilder.ToString());
+						}
+					}
+					await Task.Delay(2500, ct).ConfigureAwait(continueOnCapturedContext: false);
+					if (_robloxProcess == null)
+					{
+						return;
+					}
+					_robloxProcess.EnableRaisingEvents = true;
+					_robloxProcess.Exited += delegate
+					{
+						try
+						{
+							StopContinuousRobloxOptimization();
+						}
+						catch
+						{
+						}
+					};
+				}
+				finally
+				{
+					if (ctsWatcher != null)
+					{
+						((IDisposable)ctsWatcher).Dispose();
+					}
+				}
+			}
+			finally
+			{
+				if (logCreatedEvent != null)
+				{
+					((IDisposable)logCreatedEvent).Dispose();
+				}
+			}
+		}
+		catch (Exception value5)
+		{
+			App.Logger.WriteLine("Bootstrapper::StartRoblox", $"Unexpected error in StartRoblox: {value5}");
+			Frontend.ShowPlayerErrorDialog();
+		}
+		finally
+		{
+			try
+			{
+				StopMemoryAndProcessOptimizer();
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	private static async Task TryApplyPriorityAsync(Process proc, string logIdent, CancellationToken ct)
+	{
+		try
+		{
+			await Task.Delay(1000, ct).ConfigureAwait(continueOnCapturedContext: false);
+			proc.Refresh();
+			if (proc.HasExited)
+			{
+				App.Logger.WriteLine(logIdent, "Roblox exited before priority could be set.");
+				return;
+			}
+			string text = App.Settings.Prop?.PriorityLimit ?? "Normal";
+			ProcessPriorityClass priorityClass = text switch
+			{
+				"Realtime" => ProcessPriorityClass.RealTime, 
+				"High" => ProcessPriorityClass.High, 
+				"Above Normal" => ProcessPriorityClass.AboveNormal, 
+				"Below Normal" => ProcessPriorityClass.BelowNormal, 
+				"Low" => ProcessPriorityClass.Idle, 
+				_ => ProcessPriorityClass.Normal, 
+			};
+			try
+			{
+				proc.PriorityClass = priorityClass;
+				App.Logger.WriteLine(logIdent, "Applied Roblox CPU priority: " + text);
+			}
+			catch (Win32Exception ex)
+			{
+				App.Logger.WriteLine(logIdent, "Access denied while setting " + text + " priority: " + ex.Message);
+			}
+			catch (InvalidOperationException ex2)
+			{
+				App.Logger.WriteLine(logIdent, "Roblox process invalid: " + ex2.Message);
+			}
+			catch (Exception ex3)
+			{
+				App.Logger.WriteLine(logIdent, "Failed to set Roblox process priority: " + ex3.Message);
+			}
+		}
+		catch (Exception value)
+		{
+			App.Logger.WriteLine(logIdent, $"Priority worker crashed: {value}");
+		}
+	}
+
+	private void StartAggressiveGpuPerf(string logIdent)
+	{
+		try
+		{
+			_gpuPerfManager = new AggressivePerformanceManager
+			{
+				MonitorInterval = TimeSpan.FromSeconds(2.0),
+				CpuThresholdPercent = 40,
+				GpuThresholdPercent = 50,
+				MinModeHoldTime = TimeSpan.FromSeconds(10.0),
+				RaiseProcessPriority = true,
+				SetAffinityToAllLogicalProcessors = true,
+				IncreaseTimerResolution = true,
+				UseGpuStress = true,
+				GpuStressThreadsPerDispatch = 256,
+				GpuStressWorkMultiplier = 16
+			};
+			_gpuPerfManager.OnLog += delegate(string msg)
+			{
+				App.Logger.WriteLine("AggressivePerf", msg);
+			};
+			_gpuPerfManager.OnModeChanged += delegate(bool isHigh)
+			{
+				App.Logger.WriteLine("AggressivePerf", "Performance mode: " + (isHigh ? "High" : "Balanced"));
+			};
+			_gpuPerfManager.Start();
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine(logIdent, "GPU perf manager failed to start: " + ex.Message);
+		}
+	}
+
+	public void ApplyOverclock(Process targetProcess)
+	{
+		if (targetProcess == null || targetProcess.HasExited)
+		{
+			return;
+		}
+		try
+		{
+			targetProcess.PriorityClass = ProcessPriorityClass.High;
+			targetProcess.PriorityBoostEnabled = true;
+			TrySetRealtimePriority(targetProcess);
+			PinThreadsToCores(targetProcess);
+			_running = true;
+			_monitorThread = new Thread((ThreadStart)delegate
+			{
+				CpuLoadBalancer(targetProcess);
+			})
+			{
+				IsBackground = true
+			};
+			_monitorThread.Start();
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private void TrySetRealtimePriority(Process process)
+	{
+		try
+		{
+			process.PriorityClass = ProcessPriorityClass.RealTime;
+		}
+		catch
+		{
+			process.PriorityClass = ProcessPriorityClass.High;
+		}
+	}
+
+	private void PinThreadsToCores(Process process)
+	{
+		int processorCount = Environment.ProcessorCount;
+		int num = 0;
+		foreach (ProcessThread item in process.Threads.Cast<ProcessThread>())
+		{
+			try
+			{
+				int num2 = 1 << num;
+				item.ProcessorAffinity = num2;
+				item.PriorityLevel = ThreadPriorityLevel.TimeCritical;
+				num = (num + 1) % processorCount;
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	private void CpuLoadBalancer(Process process)
+	{
+		while (_running && !process.HasExited)
+		{
+			try
+			{
+				Thread.Sleep(100);
+			}
+			catch
+			{
+				break;
+			}
+		}
+	}
+
+	public void ApplyOptimizations(Process robloxProcess)
+	{
+		if (robloxProcess == null || robloxProcess.HasExited)
+		{
+			return;
+		}
+		if (!App.Settings.Prop.IsBetterServersEnabled)
+		{
+			RevertOptimizations(robloxProcess);
+			return;
+		}
+		try
+		{
+			App.Logger.WriteLine("BetterServers", $"Applying optimizations for PID {robloxProcess.Id}");
+			_originalPriority = robloxProcess.PriorityClass;
+			_originalAffinity = robloxProcess.ProcessorAffinity;
+			int num = Math.Min(Environment.ProcessorCount, 64);
+			ulong num2 = 0uL;
+			for (int i = 0; i < num; i++)
+			{
+				num2 |= (ulong)(1L << i);
+			}
+			robloxProcess.ProcessorAffinity = (nint)num2;
+			robloxProcess.PriorityClass = ProcessPriorityClass.High;
+			robloxProcess.MinWorkingSet = new IntPtr(134217728L);
+			robloxProcess.MaxWorkingSet = new IntPtr(1073741824L);
+			LowerBackgroundProcessesPriority();
+			OptimizeNetworkForRoblox(robloxProcess);
+			App.Logger.WriteLine("Servers", "Optimizations applied successfully.");
+			robloxProcess.EnableRaisingEvents = true;
+			robloxProcess.Exited += delegate
+			{
+				RevertOptimizations(robloxProcess);
+			};
+			Task.Run(delegate
+			{
+				MonitorRoblox(robloxProcess);
+			});
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("Servers", "Failed to apply optimizations: " + ex.Message);
+		}
+	}
+
+	private void MonitorRoblox(Process robloxProcess)
+	{
+		while (!robloxProcess.HasExited)
+		{
+			Thread.Sleep(3000);
+			if (!App.Settings.Prop.IsBetterServersEnabled)
+			{
+				RevertOptimizations(robloxProcess);
+				break;
+			}
+			try
+			{
+				int num = Math.Min(Environment.ProcessorCount, 64);
+				ulong num2 = 0uL;
+				for (int i = 0; i < num; i++)
+				{
+					num2 |= (ulong)(1L << i);
+				}
+				robloxProcess.ProcessorAffinity = (nint)num2;
+				robloxProcess.PriorityClass = ProcessPriorityClass.High;
+				robloxProcess.MinWorkingSet = new IntPtr(134217728L);
+				robloxProcess.MaxWorkingSet = new IntPtr(1073741824L);
+				OptimizeNetworkForRoblox(robloxProcess);
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	public void RevertOptimizations(Process robloxProcess)
+	{
+		if (robloxProcess == null || robloxProcess.HasExited)
+		{
+			return;
+		}
+		try
+		{
+			App.Logger.WriteLine("Servers", $"Reverting optimizations for PID {robloxProcess.Id}");
+			robloxProcess.ProcessorAffinity = _originalAffinity;
+			robloxProcess.PriorityClass = _originalPriority;
+			robloxProcess.MinWorkingSet = IntPtr.Zero;
+			robloxProcess.MaxWorkingSet = IntPtr.Zero;
+			RevertNetworkSettings(robloxProcess);
+			App.Logger.WriteLine("Servers", "All optimizations reverted.");
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("Servers", "Failed to revert optimizations: " + ex.Message);
+		}
+	}
+
+	private void OptimizeNetworkForRoblox(Process robloxProcess)
+	{
+		try
+		{
+			Socket[] robloxSockets = GetRobloxSockets(robloxProcess);
+			Socket[] array = robloxSockets;
+			foreach (Socket socket in array)
+			{
+				try
+				{
+					socket.NoDelay = true;
+					socket.SendBufferSize = 65536;
+					socket.ReceiveBufferSize = 65536;
+				}
+				catch
+				{
+				}
+			}
+			App.Logger.WriteLine("Servers", $"Optimized {robloxSockets.Length} network connections for Roblox.");
+		}
+		catch
+		{
+		}
+	}
+
+	private void RevertNetworkSettings(Process robloxProcess)
+	{
+		try
+		{
+			Socket[] robloxSockets = GetRobloxSockets(robloxProcess);
+			foreach (Socket socket in robloxSockets)
+			{
+				try
+				{
+					socket.NoDelay = false;
+					socket.SendBufferSize = 8192;
+					socket.ReceiveBufferSize = 8192;
+				}
+				catch
+				{
+				}
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	private Socket[] GetRobloxSockets(Process robloxProcess)
+	{
+		try
+		{
+			return (from c in TcpHelper.GetTcpConnections()
+				where c.pid == robloxProcess.Id
+				select new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)).ToArray();
+		}
+		catch
+		{
+			return Array.Empty<Socket>();
+		}
+	}
+
+	private void LowerBackgroundProcessesPriority()
+	{
+		foreach (Process item in from p in Process.GetProcesses()
+			where p.Id != Process.GetCurrentProcess().Id && p.ProcessName != "RobloxPlayerBeta"
+			select p)
+		{
+			try
+			{
+				if (item.PriorityClass > ProcessPriorityClass.Normal)
+				{
+					item.PriorityClass = ProcessPriorityClass.Normal;
+				}
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	private void ApplyRuntimeOptimizations(Process process)
+	{
+		App.Logger.WriteLine("Optimizer", $"Applying extreme max optimizations to {process.ProcessName} (PID {process.Id})");
+		int logicalCores = Environment.ProcessorCount;
+		long affinityMask = ((logicalCores >= 64) ? (-1) : ((1L << logicalCores) - 1));
+		SafeAction(delegate
+		{
+			process.ProcessorAffinity = (nint)affinityMask;
+		}, "set CPU affinity");
+		process.PriorityClass = ((logicalCores >= 4) ? ProcessPriorityClass.RealTime : ProcessPriorityClass.High);
+		ulong totalPhysicalMemory = new ComputerInfo().TotalPhysicalMemory;
+		long num = ((totalPhysicalMemory > 68719476736L) ? 34359738368L : ((totalPhysicalMemory > 34359738368L) ? 17179869184L : ((totalPhysicalMemory > 17179869184L) ? 8589934592L : ((totalPhysicalMemory <= 8589934592L) ? 2147483648u : 4294967296L))));
+		long maxWorkingSet = num;
+		SafeAction(delegate
+		{
+			process.MaxWorkingSet = new IntPtr(Math.Min(maxWorkingSet, IntPtr.MaxValue));
+			process.MinWorkingSet = new IntPtr(52428800);
+		}, "set working set");
+		SafeAction(delegate
+		{
+			using ManagementObjectSearcher managementObjectSearcher = new ManagementObjectSearcher("SELECT Name, AdapterRAM FROM Win32_VideoController");
+			foreach (ManagementBaseObject item in managementObjectSearcher.Get())
+			{
+				string value = item["Name"]?.ToString() ?? "Unknown GPU";
+				ulong num2 = (ulong)(item["AdapterRAM"] ?? ((object)0));
+				App.Logger.WriteLine("Optimizer", $"Detected GPU: {value}, VRAM: {num2 / 1048576} MB");
+			}
+		}, "read GPU info");
+		SafeAction(delegate
+		{
+			int num2 = logicalCores * 6;
+			App.Logger.WriteLine("Optimizer", $"Spawning {num2} worker threads for extreme max CPU utilization.");
+			for (int i = 0; i < num2; i++)
+			{
+				Thread thread = new Thread((ThreadStart)delegate
+				{
+					Random random = new Random();
+					while (!process.HasExited)
+					{
+						Math.Sqrt(random.NextDouble());
+						Math.Sqrt(random.NextDouble());
+						double cpuUsage = GetCpuUsage(process);
+						if (cpuUsage > 90.0)
+						{
+							Thread.Sleep(1);
+						}
+						else if (cpuUsage < 50.0)
+						{
+							Thread.SpinWait(100);
+						}
+					}
+				});
+				thread.IsBackground = true;
+				thread.Priority = ThreadPriority.Highest;
+				thread.Start();
+			}
+		}, "spawn extreme worker threads");
+		App.Logger.WriteLine("Optimizer", "Extreme max optimization complete for " + process.ProcessName + ".");
+		static void SafeAction(Action action, string description)
+		{
+			try
+			{
+				action();
+			}
+			catch (Exception ex)
+			{
+				App.Logger.WriteLine("Optimizer", "Failed to " + description + ": " + ex.Message);
+			}
+		}
+	}
+
+	private double GetCpuUsage(Process process)
+	{
+		try
+		{
+			DateTime utcNow = DateTime.UtcNow;
+			TimeSpan totalProcessorTime = process.TotalProcessorTime;
+			Thread.Sleep(50);
+			DateTime utcNow2 = DateTime.UtcNow;
+			double totalMilliseconds = (process.TotalProcessorTime - totalProcessorTime).TotalMilliseconds;
+			double totalMilliseconds2 = (utcNow2 - utcNow).TotalMilliseconds;
+			int processorCount = Environment.ProcessorCount;
+			return totalMilliseconds / (totalMilliseconds2 * (double)processorCount) * 100.0;
+		}
+		catch
+		{
+			return 0.0;
+		}
+	}
+
+	private void StartContinuousRobloxOptimization()
+	{
+		_optimizationCts?.Cancel();
+		_optimizationCts = new CancellationTokenSource();
+		Task.Run(() => ContinuousRobloxOptimizationLoop(_optimizationCts.Token));
+	}
+
+	private async Task ContinuousRobloxOptimizationLoop(CancellationToken token)
+	{
+		string[] processNames = new string[3] { "Roblox", "RobloxPlayerBeta", "Roblox Game Client" };
+		HashSet<int> optimizedProcesses = new HashSet<int>();
+		Dictionary<int, PerformanceCounter> cpuCounters = new Dictionary<int, PerformanceCounter>();
+		while (!token.IsCancellationRequested)
+		{
+			try
+			{
+				List<Process> robloxProcesses = (from p in processNames.SelectMany((string name) => Process.GetProcessesByName(name))
+					where !p.HasExited
+					group p by p.Id into g
+					select g.First()).ToList();
+				if (robloxProcesses.Count == 0)
+				{
+					await Task.Delay(5000, token);
+					continue;
+				}
+				foreach (Process process in robloxProcesses)
+				{
+					try
+					{
+						if (!optimizedProcesses.Contains(process.Id))
+						{
+							ApplyRuntimeOptimizations(process);
+							optimizedProcesses.Add(process.Id);
+							App.Logger.WriteLine("Optimizer", $"Optimizations applied to {process.ProcessName} (PID {process.Id}) at {DateTime.Now:T}");
+						}
+						await MonitorProcessPerformance(process, cpuCounters);
+					}
+					catch (Exception ex)
+					{
+						App.Logger.WriteLine("Optimizer", $"[Error] {process.ProcessName} (PID {process.Id}): {ex.Message}");
+					}
+				}
+				optimizedProcesses.RemoveWhere((int pid) => robloxProcesses.All((Process p) => p.Id != pid));
+				foreach (int item in cpuCounters.Keys.Except(robloxProcesses.Select((Process p) => p.Id)).ToList())
+				{
+					cpuCounters[item].Dispose();
+					cpuCounters.Remove(item);
+				}
+				await Task.Delay(2000, token);
+			}
+			catch (TaskCanceledException)
+			{
+				break;
+			}
+			catch (Exception ex3)
+			{
+				App.Logger.WriteLine("Optimizer", $"[Loop Error] {ex3.Message} @ {DateTime.Now:T}");
+			}
+		}
+		App.Logger.WriteLine("Optimizer", "Continuous Roblox optimization stopped.");
+	}
+
+	private async Task MonitorProcessPerformance(Process process, Dictionary<int, PerformanceCounter> cpuCounters)
+	{
+		try
+		{
+			process.Refresh();
+			if (!cpuCounters.ContainsKey(process.Id))
+			{
+				PerformanceCounter performanceCounter = new PerformanceCounter("Process", "% Processor Time", process.ProcessName, readOnly: true);
+				performanceCounter.NextValue();
+				cpuCounters[process.Id] = performanceCounter;
+			}
+			await Task.Delay(300);
+			float num = cpuCounters[process.Id].NextValue() / (float)Environment.ProcessorCount;
+			if (num > CpuHighThreshold)
+			{
+				process.PriorityClass = ProcessPriorityClass.AboveNormal;
+			}
+			else if (num < CpuLowThreshold)
+			{
+				process.PriorityClass = ProcessPriorityClass.High;
+			}
+			ulong totalPhysicalMemory = new ComputerInfo().TotalPhysicalMemory;
+			long workingSet = process.WorkingSet64;
+			if ((float)workingSet > (float)totalPhysicalMemory * MemoryHighThreshold)
+			{
+				try
+				{
+					process.MinWorkingSet = MinWorkingSetMB * 1024 * 1024;
+					process.MaxWorkingSet = (nint)Math.Min(workingSet, IntPtr.MaxValue);
+				}
+				catch
+				{
+				}
+			}
+			try
+			{
+				process.PriorityBoostEnabled = true;
+				NativeMethods.SetProcessPriority(process.Handle, NativeMethods.PriorityClass.PROCESS_MODE_BACKGROUND_END);
+			}
+			catch
+			{
+			}
+			try
+			{
+				using ManagementObjectSearcher managementObjectSearcher = new ManagementObjectSearcher("SELECT CurrentUsage FROM Win32_VideoController");
+				foreach (ManagementBaseObject item in managementObjectSearcher.Get())
+				{
+					if ((uint)(item["CurrentUsage"] ?? ((object)0)) > 85)
+					{
+						process.PriorityClass = ProcessPriorityClass.AboveNormal;
+					}
+				}
+			}
+			catch
+			{
+			}
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("Optimizer", $"[Monitor Error] {process.ProcessName} (PID {process.Id}): {ex.Message}");
+		}
+	}
+
+	private void StopContinuousRobloxOptimization()
+	{
+		_optimizationCts?.Cancel();
+		_optimizationCts = null;
+	}
+
+	private bool ShouldRunAsAdmin()
+	{
+		foreach (RegistryKey root in WindowsRegistry.Roots)
+		{
+			using RegistryKey registryKey = root.OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers");
+			if (registryKey != null)
+			{
+				string text = (string)registryKey.GetValue(AppData.ExecutablePath);
+				if (text != null && text.Contains("RUNASADMIN", StringComparison.OrdinalIgnoreCase))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public void Cancel()
+	{
+		if (_cancelTokenSource.IsCancellationRequested)
+		{
+			return;
+		}
+		App.Logger.WriteLine("Bootstrapper::Cancel", "Cancelling launch...");
+		_cancelTokenSource.Cancel();
+		if (Dialog != null)
+		{
+			Dialog.CancelEnabled = false;
+		}
+		if (_isInstalling)
+		{
+			try
+			{
+				if (Directory.Exists(_latestVersionDirectory))
+				{
+					Directory.Delete(_latestVersionDirectory, recursive: true);
+				}
+			}
+			catch (Exception ex)
+			{
+				App.Logger.WriteLine("Bootstrapper::Cancel", "Could not fully clean up installation!");
+				App.Logger.WriteException("Bootstrapper::Cancel", ex);
+			}
+		}
+		else if (_appPid != 0)
+		{
+			try
+			{
+				using Process process = Process.GetProcessById(_appPid);
+				process.Kill();
+			}
+			catch (Exception)
+			{
+			}
+		}
+		Dialog?.CloseBootstrapper();
+		App.SoftTerminate(ErrorCode.ERROR_CANCELLED);
+	}
+
+	private async Task<bool> CheckForUpdates()
+	{
+		if (Process.GetProcessesByName("Voidstrap").Length > 1)
+		{
+			App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "More than one Voidstrap instance running, aborting update check");
+			return false;
+		}
+		App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "Checking for updates...");
+		GithubRelease githubRelease = await App.GetLatestRelease();
+		if (githubRelease == null)
+		{
+			App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "Failed to fetch release information.");
+			return false;
+		}
+		string versionStr = App.Version.TrimStart('V', 'v');
+		string versionStr2 = githubRelease.TagName.TrimStart('V', 'v');
+		VersionComparison versionComparison = Utilities.CompareVersions(versionStr, versionStr2);
+		if (App.IsProductionBuild && (versionComparison == VersionComparison.Equal || versionComparison == VersionComparison.GreaterThan))
+		{
+			App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "No updates found. Current version is up-to-date.");
+			return false;
+		}
+		if (Dialog != null)
+		{
+			Dialog.CancelEnabled = false;
+		}
+		string version = githubRelease.TagName;
+		SetStatus(Strings.Bootstrapper_Status_UpgradingVoidstrap);
+		try
+		{
+			GithubReleaseAsset githubReleaseAsset = githubRelease.Assets?.FirstOrDefault();
+			if (githubReleaseAsset == null)
+			{
+				App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "No assets found in the release information.");
+				return false;
+			}
+			string downloadLocation = Path.Combine(Paths.TempUpdates, githubReleaseAsset.Name);
+			Directory.CreateDirectory(Paths.TempUpdates);
+			App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "Downloading " + githubRelease.TagName + "...");
+			if (!File.Exists(downloadLocation))
+			{
+				HttpResponseMessage httpResponseMessage = await App.HttpClient.GetAsync(githubReleaseAsset.BrowserDownloadUrl);
+				if (!httpResponseMessage.IsSuccessStatusCode)
+				{
+					App.Logger.WriteLine("Bootstrapper::CheckForUpdates", $"Failed to download update: {httpResponseMessage.StatusCode}");
+					return false;
+				}
+				await using FileStream fileStream = new FileStream(downloadLocation, FileMode.Create, FileAccess.Write);
+				await httpResponseMessage.Content.CopyToAsync(fileStream);
+			}
+			App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "Starting " + version + "...");
+			ProcessStartInfo processStartInfo = new ProcessStartInfo
+			{
+				FileName = downloadLocation
+			};
+			processStartInfo.ArgumentList.Add("-upgrade");
+			string[] args = App.LaunchSettings.Args;
+			foreach (string item in args)
+			{
+				processStartInfo.ArgumentList.Add(item);
+			}
+			if (_launchMode == LaunchMode.Player && !processStartInfo.ArgumentList.Contains("-player"))
+			{
+				processStartInfo.ArgumentList.Add("-player");
+			}
+			else if (_launchMode == LaunchMode.Studio && !processStartInfo.ArgumentList.Contains("-studio"))
+			{
+				processStartInfo.ArgumentList.Add("-studio");
+			}
+			App.Settings.Save();
+			new InterProcessLock("AutoUpdater");
+			Process.Start(processStartInfo);
+			return true;
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("Bootstrapper::CheckForUpdates", "An exception occurred when running the auto-updater");
+			App.Logger.WriteException("Bootstrapper::CheckForUpdates", ex);
+			Frontend.ShowMessageBox(string.Format(Strings.Bootstrapper_AutoUpdateFailed, version), MessageBoxImage.Asterisk);
+			Utilities.ShellExecute("https://github.com/voidstrap/Voidstrap/releases");
+		}
+		return false;
+	}
+
+	private void MigrateCompatibilityFlags()
+	{
+		string text = Path.Combine(Paths.Versions, AppData.State.VersionGuid, AppData.ExecutableName);
+		string text2 = Path.Combine(_latestVersionDirectory, AppData.ExecutableName);
+		using RegistryKey registryKey = Registry.CurrentUser.CreateSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers");
+		if (registryKey.GetValue(text) is string value)
+		{
+			App.Logger.WriteLine("Bootstrapper::MigrateCompatibilityFlags", $"Migrating app compatibility flags from {text} to {text2}...");
+			registryKey.SetValueSafe(text2, value);
+			registryKey.DeleteValueSafe(text);
+		}
+	}
+
+	private static void KillRobloxPlayers()
+	{
+		List<Process> list = new List<Process>();
+		list.AddRange(Process.GetProcessesByName("RobloxPlayerBeta"));
+		list.AddRange(Process.GetProcessesByName("RobloxCrashHandler"));
+		foreach (Process item in list)
+		{
+			try
+			{
+				item.Kill();
+			}
+			catch (Exception ex)
+			{
+				App.Logger.WriteLine("Bootstrapper::KillRobloxPlayers", $"Failed to close process {item.Id}");
+				App.Logger.WriteException("Bootstrapper::KillRobloxPlayers", ex);
+			}
+		}
+	}
+
+	private void CleanupVersionsFolder()
+	{
+		try
+		{
+			string[] directories = Directory.GetDirectories(Paths.Versions);
+			foreach (string text in directories)
+			{
+				string fileName = Path.GetFileName(text);
+				if (fileName != App.State.Prop.Player.VersionGuid && fileName != App.State.Prop.Studio.VersionGuid)
+				{
+					try
+					{
+						Directory.Delete(text, recursive: true);
+						App.Logger.WriteLine("Bootstrapper::CleanupVersionsFolder", "Deleted outdated version folder: " + text);
+					}
+					catch (Exception ex)
+					{
+						App.Logger.WriteLine("Bootstrapper::CleanupVersionsFolder", "Failed to delete " + text + ": " + ex.Message);
+						App.Logger.WriteException("Bootstrapper::CleanupVersionsFolder", ex);
+					}
+				}
+			}
+		}
+		catch (Exception ex2)
+		{
+			App.Logger.WriteLine("Bootstrapper::CleanupVersionsFolder", "Unexpected error during CleanupVersionsFolder.");
+			App.Logger.WriteException("Bootstrapper::CleanupVersionsFolder", ex2);
+		}
+	}
+
+	private async Task UpgradeRoblox()
+	{
+		if (!App.Settings.Prop.UpdateRoblox)
+		{
+			SetStatus(Strings.Bootstrapper_Status_CancelUpgrade);
+			App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Upgrading disabled, cancelling the upgrade.");
+			await Task.Delay(250);
+			if (!Directory.Exists(_latestVersionDirectory))
+			{
+				Frontend.ShowMessageBox(Strings.Bootstrapper_Dialog_NoUpgradeWithoutClient, MessageBoxImage.Exclamation);
+			}
+			return;
+		}
+		SetStatus(string.IsNullOrEmpty(AppData.State.VersionGuid) ? Strings.Bootstrapper_Status_Installing : Strings.Bootstrapper_Status_Upgrading);
+		Directory.CreateDirectory(Paths.Base);
+		Directory.CreateDirectory(Paths.Downloads);
+		Directory.CreateDirectory(Paths.Versions);
+		List<string> cachedPackageHashes = Directory.GetFiles(Paths.Downloads).Select(Path.GetFileName).ToList();
+		_isInstalling = true;
+		if (!IsStudioLaunch)
+		{
+			await Task.Run((Action)KillRobloxPlayers);
+		}
+		if (Directory.Exists(_latestVersionDirectory))
+		{
+			try
+			{
+				Directory.Delete(_latestVersionDirectory, recursive: true);
+			}
+			catch (Exception ex)
+			{
+				App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Failed to delete latest version directory");
+				App.Logger.WriteException("Bootstrapper::UpgradeRoblox", ex);
+			}
+		}
+		Directory.CreateDirectory(_latestVersionDirectory);
+		if (_versionPackageManifest == null || !_versionPackageManifest.Any())
+		{
+			App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Warning: _versionPackageManifest is null or empty. Skipping upgrade logic.");
+			_isInstalling = false;
+			return;
+		}
+		long num = ((IEnumerable<Package>)_versionPackageManifest).Sum((Func<Package, long>)((Package p) => p.PackedSize));
+		long num2 = ((IEnumerable<Package>)_versionPackageManifest).Sum((Func<Package, long>)((Package p) => p.Size));
+		long num3 = num + num2;
+		if (Filesystem.GetFreeDiskSpace(Paths.Base) < num3)
+		{
+			Frontend.ShowMessageBox(Strings.Bootstrapper_NotEnoughSpace, MessageBoxImage.Hand);
+			App.Terminate(ErrorCode.ERROR_INSTALL_FAILURE);
+			return;
+		}
+		if (Dialog != null)
+		{
+			Dialog.ProgressStyle = ProgressBarStyle.Continuous;
+			Dialog.TaskbarProgressState = TaskbarItemProgressState.Normal;
+			Dialog.ProgressMaximum = 10000;
+			_progressIncrement = 10000.0 / (double)Math.Max(1L, num);
+			_taskbarProgressMaximum = ((Dialog is WinFormsDialogBase) ? 100.0 : 1.0);
+			_taskbarProgressIncrement = _taskbarProgressMaximum / (double)Math.Max(1L, num);
+		}
+		int totalPackages = _versionPackageManifest.Count;
+		int packagesDownloaded = 0;
+		long totalBytesToDownload = ((IEnumerable<Package>)_versionPackageManifest).Sum((Func<Package, long>)((Package p) => p.PackedSize));
+		long totalBytesDownloaded = 0L;
+		SemaphoreSlim throttler = new SemaphoreSlim(8);
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", $"Preparing to download {totalPackages} packages ({(double)totalBytesToDownload / 1048576.0:F2} MB total)");
+		await Task.WhenAll(((IEnumerable<Package>)_versionPackageManifest).Select((Func<Package, Task>)async delegate(Package package)
+		{
+			await throttler.WaitAsync();
+			try
+			{
+				await DownloadPackage(package);
+				Interlocked.Add(ref totalBytesDownloaded, package.PackedSize);
+				int value = Interlocked.Increment(ref packagesDownloaded);
+				double num5 = Math.Max(0.5, stopwatch.Elapsed.TotalSeconds);
+				double val = (double)totalBytesDownloaded / num5;
+				string value2 = TimeSpan.FromSeconds((double)(totalBytesToDownload - totalBytesDownloaded) / Math.Max(val, 1.0)).ToString("hh\\:mm\\:ss");
+				SetStatus($"Downloading packages... ({value}/{totalPackages}) | ETA: {value2}");
+				_totalDownloadedBytes = totalBytesDownloaded;
+				UpdateProgressBar();
+			}
+			catch (JsonException ex2)
+			{
+				App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Invalid JSON for package " + package.Name + ": " + ex2.Message);
+				HandleConnectionError(ex2);
+			}
+			catch (HttpRequestException ex3)
+			{
+				App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", $"HTTP error downloading {package.Name}: {ex3.StatusCode} - {ex3.Message}");
+				HandleConnectionError(ex3);
+			}
+			catch (Exception value3)
+			{
+				App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", $"Failed downloading package {package.Name}: {value3}");
+			}
+			finally
+			{
+				throttler.Release();
+			}
+		}).ToList());
+		stopwatch.Stop();
+		if (_cancelTokenSource.IsCancellationRequested)
+		{
+			return;
+		}
+		SetStatus("Checking packages...");
+		await Task.WhenAll(((IEnumerable<Package>)_versionPackageManifest).Select((Func<Package, Task>)async delegate(Package package)
+		{
+			await throttler.WaitAsync();
+			try
+			{
+				ExtractPackage(package);
+			}
+			catch (Exception value)
+			{
+				App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", $"Failed to extract {package.Name}: {value}");
+			}
+			finally
+			{
+				throttler.Release();
+			}
+		}).ToList());
+		if (_cancelTokenSource.IsCancellationRequested)
+		{
+			return;
+		}
+		if (Dialog != null)
+		{
+			Dialog.ProgressStyle = ProgressBarStyle.Marquee;
+			Dialog.TaskbarProgressState = TaskbarItemProgressState.Indeterminate;
+			SetStatus(Strings.Bootstrapper_Status_Configuring);
+		}
+		App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Writing AppSettings.xml...");
+		await File.WriteAllTextAsync(Path.Combine(_latestVersionDirectory, "AppSettings.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Settings>\r\n\t<ContentFolder>content</ContentFolder>\r\n\t<BaseUrl>http://www.roblox.com</BaseUrl>\r\n</Settings>\r\n");
+		if (_cancelTokenSource.IsCancellationRequested)
+		{
+			return;
+		}
+		MigrateCompatibilityFlags();
+		AppData.State.VersionGuid = _latestVersionGuid;
+		AppData.State.PackageHashes.Clear();
+		foreach (Package item in _versionPackageManifest)
+		{
+			AppData.State.PackageHashes.Add(item.Name, item.Signature);
+		}
+		CleanupVersionsFolder();
+		HashSet<string> allPackageHashes = App.State.Prop.Player.PackageHashes.Values.Concat(App.State.Prop.Studio.PackageHashes.Values).ToHashSet();
+		await Task.WhenAll(cachedPackageHashes.Where((string hash) => !allPackageHashes.Contains(hash)).Select((Func<string, Task>)async delegate(string hash)
+		{
+			App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Deleting unused package " + hash);
+			try
+			{
+				File.Delete(Path.Combine(Paths.Downloads, hash));
+			}
+			catch (Exception ex2)
+			{
+				App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Failed to delete " + hash + "!");
+				App.Logger.WriteException("Bootstrapper::UpgradeRoblox", ex2);
+			}
+			await Task.Yield();
+		}));
+		App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", "Registering approximate program size...");
+		int size = _versionPackageManifest.Sum((Package x) => x.Size + x.PackedSize) / 1024;
+		AppData.State.Size = size;
+		int num4 = App.State.Prop.Player.Size + App.State.Prop.Studio.Size;
+		using (RegistryKey registryKey = Registry.CurrentUser.CreateSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Voidstrap"))
+		{
+			registryKey?.SetValueSafe("EstimatedSize", num4);
+		}
+		App.Logger.WriteLine("Bootstrapper::UpgradeRoblox", $"Registered as {num4} KB");
+		App.State.Save();
+		_isInstalling = false;
+	}
+
+	private async Task ApplyModifications()
+	{
+		SetStatus(Strings.Bootstrapper_Status_ApplyingModifications);
+		string text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roblox", "ClientSettings");
+		string ixpSettingsPath = Path.Combine(text, "IxpSettings.json");
+		bool fastFlagBypass = App.Settings.Prop.FastFlagBypass;
+		Dictionary<string, string> enforcedSettings = new Dictionary<string, string>
+		{
+			{ "FStringDebugLuaLogLevel", "trace" },
+			{ "FStringDebugLuaLogPattern", "ExpChat/mountClientApp" },
+			{ "FFlagPlayerLogsEnabled", "True" },
+			{ "FFlagEnablePlayerLogging", "True" }
+		};
+		HashSet<string> blockedFlags = new HashSet<string>
+		{
+			"FFlagEnableCreatorSubtitleNavigation_v2_IXPValue", "FFlagCarouselUseNewUserTileWithPresenceIcon_IXPValue", "FFlagFilterPurchasePromptInputDispatch_IXPValue", "FFlagRemovePermissionsButtons_IXPValue", "FFlagPlayerListReduceRerenders_IXPValue", "FFlagAvatarEditorPromptsNoPromptNoRender_IXPValue", "FFlagPlayerListClosedNoRenderWithTenFoot_IXPValue", "FFlagUseUserProfileStore4_IXPValue", "FFlagPublishAssetPromptNoPromptNoRender_IXPValue", "FFlagUseNewPlayerList3_IXPValue",
+			"FFlagFixLeaderboardCleanup_IXPValue", "FFlagMoveNewPlayerListDividers_IXPValue", "FFlagFixLeaderboardStatSortTypeMismatch_IXPValue", "FFlagFilterNewPlayerListValueStat_IXPValue", "FFlagUnreduxChatTransparencyV2_IXPValue", "FFlagExpChatRemoveMessagesFromAppContainer_IXPValue", "FFlagChatWindowOnlyRenderMessagesOnce_IXPValue", "FFlagUnreduxLastInputTypeChanged_IXPValue", "FFlagChatWindowSemiRoduxMessages_IXPValue", "FFlagInitializeAutocompleteOnlyIfEnabled_IXPValue",
+			"FFlagChatWindowMessageRemoveState_IXPValue", "FFlagExpChatUseVoiceParticipantsStore2_IXPValue", "FFlagExpChatMemoBillboardGui_IXPValue", "FFlagExpChatRemoveBubbleChatAppUserMessagesState_IXPValue", "FFlagEnableLeaveGameUpsellEntrypoint_IXPValue", "FFlagExpChatUseAdorneeStoreV4_IXPValue", "FFlagEnableChatMicPerfBinding_IXPValue", "FFlagChatOptimizeCommandProcessing_IXPValue", "FFlagMemoizeChatReportingMenu_IXPValue", "FFlagMemoizeChatInputApp_IXPValue",
+			"FFlagProfilePlatformEnableClickToCopyUsername_IXPValue", "FFlagAddNavigationToTryOnPageForCurrentlyWearing2_IXPValue", "FFlagAppChatRemoveUserProfileTitles2_IXPValue", "FFlagMacUnifyKeyCodeMapping_IXPValue", "FFlagAddPriceBelowCurrentlyWearing_IXPValue", "FFlagProfilePlatformEnableEditAvatar_IXPValue", "FFlagEnableNotApprovedPageV2_IXPValue", "FFlagEnableNapIxpLayerExposure_IXPValue"
+		};
+		try
+		{
+			Directory.CreateDirectory(text);
+			Task.Run(delegate
+			{
+				Console.WriteLine("Bootstrapper::ApplyModifications Monitoring " + ixpSettingsPath + " continuously...");
+				string text9 = string.Empty;
+				while (true)
+				{
+					try
+					{
+						File.SetAttributes(ixpSettingsPath, FileAttributes.Normal);
+						Dictionary<string, string> dictionary2 = new Dictionary<string, string>();
+						if (fastFlagBypass)
+						{
+							string path5 = Path.Combine(Paths.Mods, "ClientSettings", "ClientAppSettings.json");
+							if (File.Exists(path5))
+							{
+								foreach (KeyValuePair<string, object> item2 in JsonSerializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(path5)) ?? new Dictionary<string, object>())
+								{
+									if (!blockedFlags.Contains(item2.Key))
+									{
+										dictionary2[item2.Key] = item2.Value?.ToString() ?? "";
+									}
+								}
+							}
+						}
+						foreach (KeyValuePair<string, string> item3 in enforcedSettings)
+						{
+							dictionary2[item3.Key] = item3.Value;
+						}
+						string text10 = JsonSerializer.Serialize(dictionary2, new JsonSerializerOptions
+						{
+							WriteIndented = true
+						});
+						if (text10 != text9)
+						{
+							File.WriteAllText(ixpSettingsPath, text10);
+							File.SetAttributes(ixpSettingsPath, FileAttributes.ReadOnly);
+							Console.WriteLine("Bootstrapper::ApplyModifications Updated " + ixpSettingsPath);
+							text9 = text10;
+						}
+					}
+					catch (Exception ex3)
+					{
+						Console.WriteLine("Bootstrapper::ApplyModifications Error while updating IxpSettings.json: " + ex3.Message);
+					}
+					Thread.Sleep(550);
+				}
+			});
+			Console.WriteLine("Bootstrapper::ApplyModifications Program running. Press Ctrl+C to exit.");
+			Console.ReadLine();
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine("Bootstrapper::ApplyModifications Unexpected error: " + ex.Message);
+		}
+		App.Logger.WriteLine("Bootstrapper::ApplyModifications", "Checking file mods...");
+		File.Delete(Path.Combine(Paths.Base, "ModManifest.txt"));
+		List<string> modFolderFiles = new List<string>();
+		Directory.CreateDirectory(Paths.Mods);
+		string text2 = Path.Combine(Paths.Mods, "content\\fonts\\families");
+		string[] files;
+		if (File.Exists(Paths.CustomFont))
+		{
+			App.Logger.WriteLine("Bootstrapper::ApplyModifications", "Begin font check");
+			Directory.CreateDirectory(text2);
+			string text3 = Path.Combine(_latestVersionDirectory, "content");
+			Directory.CreateDirectory(text3);
+			string text4 = Path.Combine(text3, "fonts");
+			Directory.CreateDirectory(text4);
+			string path = Path.Combine(text4, "families");
+			Directory.CreateDirectory(path);
+			files = Directory.GetFiles(path);
+			foreach (string path2 in files)
+			{
+				string fileName = Path.GetFileName(path2);
+				string path3 = Path.Combine(text2, fileName);
+				if (File.Exists(path3))
+				{
+					continue;
+				}
+				App.Logger.WriteLine("Bootstrapper::ApplyModifications", "Setting font for " + fileName);
+				FontFamily fontFamily = JsonSerializer.Deserialize<FontFamily>(File.ReadAllText(path2));
+				if (fontFamily == null)
+				{
+					continue;
+				}
+				bool flag = false;
+				foreach (FontFace face in fontFamily.Faces)
+				{
+					if (face.AssetId != "rbxasset://fonts/CustomFont.ttf")
+					{
+						face.AssetId = "rbxasset://fonts/CustomFont.ttf";
+						flag = true;
+					}
+				}
+				if (flag)
+				{
+					File.WriteAllText(path3, JsonSerializer.Serialize(fontFamily, new JsonSerializerOptions
+					{
+						WriteIndented = true
+					}));
+				}
+			}
+			App.Logger.WriteLine("Bootstrapper::ApplyModifications", "End font check");
+		}
+		else if (Directory.Exists(text2))
+		{
+			Directory.Delete(text2, recursive: true);
+		}
+		files = Directory.GetFiles(Paths.Mods, "*.*", SearchOption.AllDirectories);
+		foreach (string text5 in files)
+		{
+			if (_cancelTokenSource.IsCancellationRequested)
+			{
+				return;
+			}
+			string text6 = text5.Substring(Paths.Mods.Length + 1);
+			if (text6 == "README.txt")
+			{
+				File.Delete(text5);
+			}
+			else if ((App.Settings.Prop.UseFastFlagManager || !string.Equals(text6, "ClientSettings\\ClientAppSettings.json", StringComparison.OrdinalIgnoreCase)) && !text6.EndsWith(".lock"))
+			{
+				modFolderFiles.Add(text6);
+				string text7 = Path.Combine(Paths.Mods, text6);
+				string text8 = Path.Combine(_latestVersionDirectory, text6);
+				if (File.Exists(text8) && MD5Hash.FromFile(text7) == MD5Hash.FromFile(text8))
+				{
+					App.Logger.WriteLine("Bootstrapper::ApplyModifications", text6 + " already exists in the version folder, and is a match");
+					continue;
+				}
+				Directory.CreateDirectory(Path.GetDirectoryName(text8));
+				Filesystem.AssertReadOnly(text8);
+				File.Copy(text7, text8, overwrite: true);
+				Filesystem.AssertReadOnly(text8);
+				App.Logger.WriteLine("Bootstrapper::ApplyModifications", text6 + " has been copied to the version folder");
+			}
+		}
+		Dictionary<string, List<string>> dictionary = new Dictionary<string, List<string>>();
+		foreach (string fileLocation in App.State.Prop.ModManifest)
+		{
+			if (modFolderFiles.Contains(fileLocation))
+			{
+				continue;
+			}
+			KeyValuePair<string, string> keyValuePair = AppData.PackageDirectoryMap.SingleOrDefault<KeyValuePair<string, string>>((KeyValuePair<string, string> x) => !string.IsNullOrEmpty(x.Value) && fileLocation.StartsWith(x.Value));
+			string key = keyValuePair.Key;
+			if (string.IsNullOrEmpty(key))
+			{
+				App.Logger.WriteLine("Bootstrapper::ApplyModifications", fileLocation + " was removed as a mod but does not belong to a package");
+				string path4 = Path.Combine(_latestVersionDirectory, fileLocation);
+				if (File.Exists(path4))
+				{
+					File.Delete(path4);
+				}
+				continue;
+			}
+			string item = fileLocation.Substring(keyValuePair.Value.Length);
+			if (!dictionary.ContainsKey(key))
+			{
+				dictionary[key] = new List<string>();
+			}
+			dictionary[key].Add(item);
+			App.Logger.WriteLine("Bootstrapper::ApplyModifications", fileLocation + " was removed as a mod, restoring from " + key);
+		}
+		foreach (KeyValuePair<string, List<string>> entry in dictionary)
+		{
+			Package package = _versionPackageManifest.Find((Package x) => x.Name == entry.Key);
+			if (package != null)
+			{
+				if (_cancelTokenSource.IsCancellationRequested)
+				{
+					return;
+				}
+				await DownloadPackage(package);
+				ExtractPackage(package, entry.Value);
+			}
+		}
+		App.State.Prop.ModManifest = modFolderFiles;
+		App.State.Save();
+		App.Logger.WriteLine("Bootstrapper::ApplyModifications", "Checking for eurotrucks2.exe toggle");
+		try
+		{
+			bool flag2 = File.Exists(Path.Combine(_latestVersionDirectory, "eurotrucks2.exe"));
+			if (App.Settings.Prop.RenameClientToEuroTrucks2)
+			{
+				if (!flag2)
+				{
+					File.Move(Path.Combine(_latestVersionDirectory, "RobloxPlayerBeta.exe"), Path.Combine(_latestVersionDirectory, "eurotrucks2.exe"));
+				}
+			}
+			else if (flag2)
+			{
+				File.Move(Path.Combine(_latestVersionDirectory, "eurotrucks2.exe"), Path.Combine(_latestVersionDirectory, "RobloxPlayerBeta.exe"));
+			}
+		}
+		catch (Exception ex2)
+		{
+			App.Logger.WriteLine("Bootstrapper::ApplyModifications", "Failed to update client! " + ex2.Message);
+		}
+		App.Logger.WriteLine("Bootstrapper::ApplyModifications", "Finished checking file mods");
+	}
+
+	private async Task DownloadPackage(Package package)
+	{
+		string LOG_IDENT = "Bootstrapper::DownloadPackage." + package.Name;
+		bool isUpdating = !string.IsNullOrEmpty(AppData.State.VersionGuid);
+		if (_cancelTokenSource.IsCancellationRequested)
+		{
+			return;
+		}
+		Directory.CreateDirectory(Paths.Downloads);
+		string packageUrl = Deployment.GetLocation("/" + _latestVersionGuid + "-" + package.Name);
+		if (!packageUrl.StartsWith("https://setup.rbxcdn.com", StringComparison.OrdinalIgnoreCase))
+		{
+			App.Logger.WriteLine(LOG_IDENT, "Warning: Deployment.GetLocation() returned unexpected URL '" + packageUrl + "'. Forcing setup.rbxcdn.com as base.");
+			packageUrl = "https://setup.rbxcdn.com/" + _latestVersionGuid + "-" + package.Name;
+		}
+		string text = Path.Combine(Paths.LocalAppData, "Roblox", "Downloads", package.Signature);
+		if (File.Exists(package.DownloadPath))
+		{
+			if (MD5Hash.FromFile(package.DownloadPath) == package.Signature)
+			{
+				App.Logger.WriteLine(LOG_IDENT, "Already downloaded, skipping...");
+				_totalDownloadedBytes += package.PackedSize;
+				UpdateProgressBar();
+				return;
+			}
+			App.Logger.WriteLine(LOG_IDENT, "Corrupted file found, deleting...");
+			File.Delete(package.DownloadPath);
+		}
+		else if (File.Exists(text))
+		{
+			try
+			{
+				File.Copy(text, package.DownloadPath, overwrite: true);
+				_totalDownloadedBytes += package.PackedSize;
+				UpdateProgressBar();
+				return;
+			}
+			catch (Exception ex)
+			{
+				App.Logger.WriteLine(LOG_IDENT, "Failed to copy from Roblox cache: " + ex.Message);
+			}
+		}
+		string tempFile = package.DownloadPath + ".part";
+		if (File.Exists(tempFile))
+		{
+			File.Delete(tempFile);
+		}
+		App.Logger.WriteLine(LOG_IDENT, "Starting download from " + packageUrl);
+		for (int attempt = 1; attempt <= 5; attempt++)
+		{
+			if (_cancelTokenSource.IsCancellationRequested)
+			{
+				break;
+			}
+			try
+			{
+				using (HttpResponseMessage response = await App.HttpClient.GetAsync(packageUrl, HttpCompletionOption.ResponseHeadersRead, _cancelTokenSource.Token))
+				{
+					if (response.IsSuccessStatusCode)
+					{
+						goto IL_046b;
+					}
+					App.Logger.WriteLine(LOG_IDENT, $"Download failed with HTTP {response.StatusCode} {response.ReasonPhrase}");
+					if (response.StatusCode == HttpStatusCode.Forbidden)
+					{
+						App.Logger.WriteLine(LOG_IDENT, "Received 403 Forbidden — using setup.rbxcdn.com fallback.");
+						packageUrl = "https://setup.rbxcdn.com/" + _latestVersionGuid + "-" + package.Name;
+						continue;
+					}
+					response.EnsureSuccessStatusCode();
+					goto IL_046b;
+					IL_046b:
+					await using Stream networkStream = await response.Content.ReadAsStreamAsync(_cancelTokenSource.Token);
+					await using (FileStream fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 524288, useAsync: true))
+					{
+						byte[] buffer = ArrayPool<byte>.Shared.Rent(524288);
+						Stopwatch sw = Stopwatch.StartNew();
+						long totalRead = 0L;
+						while (true)
+						{
+							int num;
+							int read = (num = await networkStream.ReadAsync(buffer.AsMemory(0, 524288), _cancelTokenSource.Token));
+							if (num <= 0)
+							{
+								break;
+							}
+							await fileStream.WriteAsync(buffer.AsMemory(0, read), _cancelTokenSource.Token);
+							totalRead += read;
+							_totalDownloadedBytes += read;
+							if (sw.ElapsedMilliseconds > 400)
+							{
+								if (isUpdating)
+								{
+									UpdateProgressBar();
+								}
+								sw.Restart();
+							}
+						}
+						ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+						await fileStream.FlushAsync(_cancelTokenSource.Token);
+						fileStream.Close();
+						string text2 = MD5Hash.FromFile(tempFile);
+						if (!text2.Equals(package.Signature, StringComparison.OrdinalIgnoreCase))
+						{
+							throw new ChecksumFailedException($"Checksum mismatch for {package.Name}: expected {package.Signature}, got {text2}");
+						}
+						File.Move(tempFile, package.DownloadPath, overwrite: true);
+						App.Logger.WriteLine(LOG_IDENT, $"Download complete ({totalRead:N0} bytes)");
+					}
+					break;
+				}
+				IL_0984:;
+			}
+			catch (ChecksumFailedException ex2)
+			{
+				App.Logger.WriteLine(LOG_IDENT, $"Checksum failed ({attempt}/{5}): {ex2.Message}");
+				if (File.Exists(tempFile))
+				{
+					File.Delete(tempFile);
+				}
+				Frontend.ShowConnectivityDialog(Strings.Dialog_Connectivity_UnableToDownload, Strings.Dialog_Connectivity_UnableToDownloadReason.Replace("[link]", "https://github.com/bloxstraplabs/bloxstrap/wiki/Bloxstrap-is-unable-to-download-Roblox"), MessageBoxImage.Hand, ex2);
+				App.Terminate(ErrorCode.ERROR_CANCELLED);
+			}
+			catch (TaskCanceledException)
+			{
+				App.Logger.WriteLine(LOG_IDENT, "Download cancelled by user");
+				if (File.Exists(tempFile))
+				{
+					File.Delete(tempFile);
+				}
+				break;
+			}
+			catch (Exception ex4)
+			{
+				App.Logger.WriteLine(LOG_IDENT, $"Download failed ({attempt}/{5}): {ex4.Message}");
+				if (File.Exists(tempFile))
+				{
+					File.Delete(tempFile);
+				}
+				await Task.Delay(Math.Min(2000 * attempt, 10000), _cancelTokenSource.Token);
+				if (attempt == 5)
+				{
+					throw;
+				}
+			}
+		}
+	}
+
+	private void ExtractPackage(Package package, List<string>? files = null)
+	{
+		string valueOrDefault = AppData.PackageDirectoryMap.GetValueOrDefault(package.Name);
+		if (valueOrDefault == null)
+		{
+			App.Logger.WriteLine("Bootstrapper::ExtractPackage", "WARNING: " + package.Name + " was not found in the package map!");
+			return;
+		}
+		string targetDirectory = Path.Combine(_latestVersionDirectory, valueOrDefault);
+		string fileFilter = null;
+		if (files != null)
+		{
+			List<string> list = new List<string>();
+			foreach (string file in files)
+			{
+				list.Add("^" + file.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)") + "$");
+			}
+			fileFilter = string.Join(';', list);
+		}
+		App.Logger.WriteLine("Bootstrapper::ExtractPackage", "Extracting " + package.Name + "...");
+		new FastZip(_fastZipEvents).ExtractZip(package.DownloadPath, targetDirectory, fileFilter);
+		App.Logger.WriteLine("Bootstrapper::ExtractPackage", "Finished extracting " + package.Name);
+	}
 }

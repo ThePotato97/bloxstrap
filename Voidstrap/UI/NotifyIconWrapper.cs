@@ -1,138 +1,153 @@
-﻿using Bloxstrap.Integrations;
-using Bloxstrap.UI.Elements.About;
-using Bloxstrap.UI.Elements.ContextMenu;
+using System;
+using System.ComponentModel;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Voidstrap.Enums;
+using Voidstrap.Integrations;
+using Voidstrap.Properties;
+using Voidstrap.Resources;
+using Voidstrap.UI.Elements.ContextMenu;
 
-namespace Bloxstrap.UI
+namespace Voidstrap.UI;
+
+public class NotifyIconWrapper : IDisposable
 {
-    public class NotifyIconWrapper : IDisposable
-    {
-        // lol who needs properly structured mvvm and xaml when you have the absolute catastrophe that this is
+	private bool _disposed;
 
-        private bool _disposing = false;
+	private readonly NotifyIcon _notifyIcon;
 
-        private readonly System.Windows.Forms.NotifyIcon _notifyIcon;
-        
-        private readonly MenuContainer _menuContainer;
-        
-        private readonly Watcher _watcher;
+	private readonly MenuContainer _menuContainer;
 
-        private ActivityWatcher? _activityWatcher => _watcher.ActivityWatcher;
+	private readonly Watcher _watcher;
 
-        EventHandler? _alertClickHandler;
+	private EventHandler? _alertClickHandler;
 
-        public NotifyIconWrapper(Watcher watcher)
-        {
-            App.Logger.WriteLine("NotifyIconWrapper::NotifyIconWrapper", "Initializing notification area icon");
+	private ActivityWatcher? ActivityWatcher => _watcher.ActivityWatcher;
 
-            _watcher = watcher;
+	public NotifyIconWrapper(Watcher watcher)
+	{
+		App.Logger.WriteLine("NotifyIconWrapper::NotifyIconWrapper", "Initializing notification area icon");
+		_watcher = watcher ?? throw new ArgumentNullException("watcher");
+		_notifyIcon = new NotifyIcon(new Container())
+		{
+			Icon = Voidstrap.Properties.Resources.IconVoidstrap,
+			Text = "Voidstrap",
+			Visible = true
+		};
+		_notifyIcon.MouseClick += NotifyIcon_MouseClick;
+		if (ActivityWatcher != null && App.Settings.Prop.ShowServerDetails)
+		{
+			ActivityWatcher.OnGameJoin += async delegate(object? s, EventArgs e)
+			{
+				await OnGameJoinAsync(s, e);
+			};
+		}
+		_menuContainer = new MenuContainer(_watcher);
+		_menuContainer.Show();
+	}
 
-            _notifyIcon = new(new System.ComponentModel.Container())
-            {
-                Icon = Properties.Resources.IconBloxstrap,
-                Text = App.ProjectName,
-                Visible = true
-            };
+	private void NotifyIcon_MouseClick(object? sender, MouseEventArgs e)
+	{
+		if (e.Button == MouseButtons.Right)
+		{
+			_menuContainer.Dispatcher.Invoke(delegate
+			{
+				_menuContainer.Activate();
+				_menuContainer.ContextMenu.IsOpen = true;
+			});
+		}
+	}
 
-            _notifyIcon.MouseClick += MouseClickEventHandler;
+	public async Task OnGameJoinAsync(object? sender, EventArgs e)
+	{
+		if (ActivityWatcher == null)
+		{
+			return;
+		}
+		string text = await ActivityWatcher.Data.QueryServerLocation();
+		if (string.IsNullOrEmpty(text))
+		{
+			return;
+		}
+		ShowAlert(ActivityWatcher.Data.ServerType switch
+		{
+			ServerType.Public => Strings.ContextMenu_ServerInformation_Notification_Title_Public, 
+			ServerType.Private => Strings.ContextMenu_ServerInformation_Notification_Title_Private, 
+			ServerType.Reserved => Strings.ContextMenu_ServerInformation_Notification_Title_Reserved, 
+			_ => string.Empty, 
+		}, string.Format(Strings.ContextMenu_ServerInformation_Notification_Text, text), 10, delegate
+		{
+			_menuContainer.Dispatcher.Invoke(delegate
+			{
+				_menuContainer.ShowServerInformationWindow();
+			});
+		});
+	}
 
-            if (_activityWatcher is not null && App.Settings.Prop.ShowServerDetails)
-                _activityWatcher.OnGameJoin += OnGameJoin;
+	public void ShowAlert(string caption, string message, int durationSeconds, EventHandler? clickHandler)
+	{
+		string text = Guid.NewGuid().ToString("N").Substring(0, 8);
+		string logIdent = "NotifyIconWrapper::ShowAlert." + text;
+		App.Logger.WriteLine(logIdent, $"Showing alert for {durationSeconds}s (clickHandler set: {clickHandler != null})");
+		App.Logger.WriteLine(logIdent, caption + ": " + message.Replace("\n", "\\n"));
+		if (_alertClickHandler != null)
+		{
+			App.Logger.WriteLine(logIdent, "Previous alert present, removing old click handler");
+			_notifyIcon.BalloonTipClicked -= _alertClickHandler;
+			_alertClickHandler = null;
+		}
+		_notifyIcon.BalloonTipTitle = caption;
+		_notifyIcon.BalloonTipText = message;
+		if (clickHandler != null)
+		{
+			_alertClickHandler = clickHandler;
+			_notifyIcon.BalloonTipClicked += _alertClickHandler;
+		}
+		_notifyIcon.ShowBalloonTip(durationSeconds);
+		Task.Run(async delegate
+		{
+			await Task.Delay(durationSeconds * 1000);
+			if (clickHandler != null)
+			{
+				_notifyIcon.BalloonTipClicked -= clickHandler;
+				App.Logger.WriteLine(logIdent, "Alert duration ended, removed click handler");
+				if (_alertClickHandler == clickHandler)
+				{
+					_alertClickHandler = null;
+				}
+				else
+				{
+					App.Logger.WriteLine(logIdent, "Click handler was overridden by another alert");
+				}
+			}
+		});
+	}
 
-            _menuContainer = new(_watcher);
-            _menuContainer.Show();
-        }
-
-        #region Context menu
-        public void MouseClickEventHandler(object? sender, System.Windows.Forms.MouseEventArgs e)
-        {
-            if (e.Button != System.Windows.Forms.MouseButtons.Right)
-                return;
-
-            _menuContainer.Activate();
-            _menuContainer.ContextMenu.IsOpen = true;
-        }
-        #endregion
-
-        #region Activity handlers
-        public async void OnGameJoin(object? sender, EventArgs e)
-        {
-            if (_activityWatcher is null)
-                return;
-            
-            string? serverLocation = await _activityWatcher.Data.QueryServerLocation();
-
-            if (string.IsNullOrEmpty(serverLocation))
-                return;
-
-            string title = _activityWatcher.Data.ServerType switch
-            {
-                ServerType.Public => Strings.ContextMenu_ServerInformation_Notification_Title_Public,
-                ServerType.Private => Strings.ContextMenu_ServerInformation_Notification_Title_Private,
-                ServerType.Reserved => Strings.ContextMenu_ServerInformation_Notification_Title_Reserved,
-                _ => ""
-            };
-
-            ShowAlert(
-                title,
-                String.Format(Strings.ContextMenu_ServerInformation_Notification_Text, serverLocation),
-                10,
-                (_, _) => _menuContainer.ShowServerInformationWindow()
-            );
-        }
-        #endregion
-
-        // we may need to create our own handler for this, because this sorta sucks
-        public void ShowAlert(string caption, string message, int duration, EventHandler? clickHandler)
-        {
-            string id = Guid.NewGuid().ToString()[..8];
-
-            string LOG_IDENT = $"NotifyIconWrapper::ShowAlert.{id}";
-
-            App.Logger.WriteLine(LOG_IDENT, $"Showing alert for {duration} seconds (clickHandler={clickHandler is not null})");
-            App.Logger.WriteLine(LOG_IDENT, $"{caption}: {message.Replace("\n", "\\n")}");
-
-            _notifyIcon.BalloonTipTitle = caption;
-            _notifyIcon.BalloonTipText = message;
-
-            if (_alertClickHandler is not null)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Previous alert still present, erasing click handler");
-                _notifyIcon.BalloonTipClicked -= _alertClickHandler;
-            }
-
-            _alertClickHandler = clickHandler;
-            _notifyIcon.BalloonTipClicked += clickHandler;
-
-            _notifyIcon.ShowBalloonTip(duration);
-
-            Task.Run(async () =>
-            {
-                await Task.Delay(duration * 1000);
-             
-                _notifyIcon.BalloonTipClicked -= clickHandler;
-
-                App.Logger.WriteLine(LOG_IDENT, "Duration over, erasing current click handler");
-
-                if (_alertClickHandler == clickHandler)
-                    _alertClickHandler = null;
-                else
-                    App.Logger.WriteLine(LOG_IDENT, "Click handler has been overridden by another alert");
-            });
-        }
-
-        public void Dispose()
-        {
-            if (_disposing)
-                return;
-
-            _disposing = true;
-
-            App.Logger.WriteLine("NotifyIconWrapper::Dispose", "Disposing NotifyIcon");
-
-            _menuContainer.Dispatcher.Invoke(_menuContainer.Close);
-            _notifyIcon.Dispose();
-
-            GC.SuppressFinalize(this);
-        }
-    }
+	public void Dispose()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+		_disposed = true;
+		App.Logger.WriteLine("NotifyIconWrapper::Dispose", "Disposing NotifyIcon");
+		try
+		{
+			_menuContainer.Dispatcher.Invoke(delegate
+			{
+				_menuContainer.Close();
+			});
+		}
+		catch (Exception value)
+		{
+			App.Logger.WriteLine("NotifyIconWrapper::Dispose", $"Failed close menu container: {value}");
+		}
+		if (_alertClickHandler != null)
+		{
+			_notifyIcon.BalloonTipClicked -= _alertClickHandler;
+			_alertClickHandler = null;
+		}
+		_notifyIcon.Dispose();
+		GC.SuppressFinalize(this);
+	}
 }

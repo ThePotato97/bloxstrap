@@ -1,8 +1,8 @@
-﻿namespace Bloxstrap.Models
+namespace Voidstrap.Models;
+
+internal class ThumbnailCacheEntry
 {
-    internal class ThumbnailCacheEntry
-    {
-        public ulong Id { get; set; }
-        public string Url { get; set; } = string.Empty;
-    }
+	public ulong Id { get; set; }
+
+	public string Url { get; set; } = string.Empty;
 }

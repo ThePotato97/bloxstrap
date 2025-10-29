@@ -1,116 +1,173 @@
-﻿using System.Runtime.CompilerServices;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using Voidstrap.Resources;
+using Voidstrap.UI;
+using Voidstrap.Utility;
 
-namespace Bloxstrap
+namespace Voidstrap;
+
+public class JsonManager<T> where T : class, new()
 {
-    public class JsonManager<T> where T : class, new()
-    {
-        public T OriginalProp { get; set; } = new();
-        
-        public T Prop { get; set; } = new();
+	public T OriginalProp { get; set; } = new T();
 
-        /// <summary>
-        /// The file hash when last retrieved from disk
-        /// </summary>
-        public string? LastFileHash { get; private set; }
+	public T Prop { get; set; } = new T();
 
-        public bool Loaded { get; set; } = false;
+	public virtual string ClassName => typeof(T).Name;
 
-        public virtual string ClassName => typeof(T).Name;
+	public string? LastFileHash { get; private set; }
 
-        public virtual string FileLocation => Path.Combine(Paths.Base, $"{ClassName}.json");
+	public virtual string BackupsLocation => Path.Combine(Paths.Base, "Backup.json");
 
-        public virtual string LOG_IDENT_CLASS => $"JsonManager<{ClassName}>";
+	public virtual string FileLocation => Path.Combine(Paths.Base, ClassName + ".json");
 
-        public virtual void Load(bool alertFailure = true)
-        {
-            string LOG_IDENT = $"{LOG_IDENT_CLASS}::Load";
+	public virtual string LOG_IDENT_CLASS => "JsonManager<" + ClassName + ">";
 
-            App.Logger.WriteLine(LOG_IDENT, $"Loading from {FileLocation}...");
+	public virtual void Load(bool alertFailure = true)
+	{
+		string identifier = LOG_IDENT_CLASS + "::Load";
+		App.Logger.WriteLine(identifier, "Loading from " + FileLocation + "...");
+		try
+		{
+			if (!File.Exists(FileLocation))
+			{
+				App.Logger.WriteLine(identifier, "File does not exist, saving defaults.");
+				Save();
+				return;
+			}
+			T val = JsonSerializer.Deserialize<T>(File.ReadAllText(FileLocation));
+			if (val == null)
+			{
+				throw new InvalidOperationException("Deserialization returned null.");
+			}
+			Prop = val;
+			LastFileHash = MD5Hash.FromFile(FileLocation);
+			App.Logger.WriteLine(identifier, "Loaded successfully!");
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine(identifier, "Failed to load!");
+			App.Logger.WriteException(identifier, ex);
+			if (alertFailure)
+			{
+				Frontend.ShowMessageBox("Failed to load settings:\n\n" + ex.Message, MessageBoxImage.Exclamation);
+				try
+				{
+					string text = FileLocation + ".bak";
+					File.Copy(FileLocation, text, overwrite: true);
+					App.Logger.WriteLine(identifier, "Created backup file: " + text);
+				}
+				catch (Exception ex2)
+				{
+					App.Logger.WriteLine(identifier, "Failed to create backup file: " + FileLocation + ".bak");
+					App.Logger.WriteException(identifier, ex2);
+				}
+			}
+			Save();
+		}
+	}
 
-            try
-            {
-                string contents = File.ReadAllText(FileLocation);
+	public virtual void Save()
+	{
+		string identifier = LOG_IDENT_CLASS + "::Save";
+		App.Logger.WriteLine(identifier, "Saving to " + FileLocation + "...");
+		try
+		{
+			Directory.CreateDirectory(Path.GetDirectoryName(FileLocation));
+			string contents = JsonSerializer.Serialize(Prop, new JsonSerializerOptions
+			{
+				WriteIndented = true
+			});
+			File.WriteAllText(FileLocation, contents);
+			LastFileHash = MD5Hash.FromFile(FileLocation);
+			App.Logger.WriteLine(identifier, "Save complete!");
+		}
+		catch (Exception ex) when (((ex is IOException || ex is UnauthorizedAccessException) ? 1 : 0) != 0)
+		{
+			App.Logger.WriteLine(identifier, "Failed to save");
+			App.Logger.WriteException(identifier, ex);
+			Frontend.ShowMessageBox(string.Format(Strings.Bootstrapper_JsonManagerSaveFailed, ClassName, ex.Message), MessageBoxImage.Exclamation);
+		}
+	}
 
-                T? settings = JsonSerializer.Deserialize<T>(contents);
+	public bool HasFileOnDiskChanged()
+	{
+		try
+		{
+			string text = MD5Hash.FromFile(FileLocation);
+			return LastFileHash != text;
+		}
+		catch
+		{
+			return true;
+		}
+	}
 
-                if (settings is null)
-                    throw new ArgumentNullException("Deserialization returned null");
+	public void SaveBackup(string name)
+	{
+		string savedBackups = Paths.SavedBackups;
+		try
+		{
+			if (!string.IsNullOrWhiteSpace(name))
+			{
+				Directory.CreateDirectory(savedBackups);
+				string path = Path.Combine(savedBackups, name);
+				string contents = JsonSerializer.Serialize(Prop, new JsonSerializerOptions
+				{
+					WriteIndented = true
+				});
+				File.WriteAllText(path, contents);
+				App.Logger.WriteLine("SaveBackup::Backups", "Backup '" + name + "' saved successfully.");
+			}
+		}
+		catch (Exception ex)
+		{
+			Frontend.ShowMessageBox("Failed to save backup:\n" + ex.Message, MessageBoxImage.Hand);
+		}
+	}
 
-                Prop = settings;
-                Loaded = true;
-                LastFileHash = MD5Hash.FromString(contents);
-
-                App.Logger.WriteLine(LOG_IDENT, "Loaded successfully!");
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Failed to load!");
-                App.Logger.WriteException(LOG_IDENT, ex);
-
-                if (alertFailure)
-                {
-                    string message = "";
-
-                    if (ClassName == nameof(Settings))
-                        message = Strings.JsonManager_SettingsLoadFailed;
-                    else if (ClassName == nameof(FastFlagManager))
-                        message = Strings.JsonManager_FastFlagsLoadFailed;
-
-                    if (!String.IsNullOrEmpty(message))
-                        Frontend.ShowMessageBox($"{message}\n\n{ex.Message}", System.Windows.MessageBoxImage.Warning);
-
-                    try
-                    {
-                        // Create a backup of loaded file
-                        File.Copy(FileLocation, FileLocation + ".bak", true);
-                    }
-                    catch (Exception copyEx)
-                    {
-                        App.Logger.WriteLine(LOG_IDENT, $"Failed to create backup file: {FileLocation}.bak");
-                        App.Logger.WriteException(LOG_IDENT, copyEx);
-                    }
-                }
-
-                Save();
-            }
-        }
-
-        public virtual void Save()
-        {
-            string LOG_IDENT = $"{LOG_IDENT_CLASS}::Save";
-            
-            App.Logger.WriteLine(LOG_IDENT, $"Saving to {FileLocation}...");
-
-            Directory.CreateDirectory(Path.GetDirectoryName(FileLocation)!);
-
-            try
-            {
-                string contents = JsonSerializer.Serialize(Prop, new JsonSerializerOptions { WriteIndented = true });
-
-                File.WriteAllText(FileLocation, contents);
-
-                LastFileHash = MD5Hash.FromString(contents);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Failed to save");
-                App.Logger.WriteException(LOG_IDENT, ex);
-
-                string errorMessage = string.Format(Resources.Strings.Bootstrapper_JsonManagerSaveFailed, ClassName, ex.Message);
-                Frontend.ShowMessageBox(errorMessage, System.Windows.MessageBoxImage.Warning);
-
-                return;
-            }
-
-            App.Logger.WriteLine(LOG_IDENT, "Save complete!");
-        }
-
-        /// <summary>
-        /// Is the file on disk different to the one deserialised during this session?
-        /// </summary>
-        public bool HasFileOnDiskChanged()
-        {
-            return LastFileHash != MD5Hash.FromFile(FileLocation);
-        }
-    }
+	public void LoadBackup(string? name, bool? clearFlags)
+	{
+		string savedBackups = Paths.SavedBackups;
+		try
+		{
+			if (string.IsNullOrWhiteSpace(name))
+			{
+				return;
+			}
+			string path = Path.Combine(savedBackups, name);
+			if (!File.Exists(path))
+			{
+				throw new FileNotFoundException("Backup file '" + name + "' not found.");
+			}
+			T val = JsonSerializer.Deserialize<T>(File.ReadAllText(path));
+			if (val == null)
+			{
+				throw new InvalidOperationException("Deserialization returned null.");
+			}
+			if (clearFlags == true)
+			{
+				Prop = val;
+			}
+			else if (val is IDictionary<string, object> dictionary && Prop is IDictionary<string, object> dictionary2)
+			{
+				foreach (KeyValuePair<string, object> item in dictionary)
+				{
+					if (item.Value != null)
+					{
+						dictionary2[item.Key] = item.Value;
+					}
+				}
+			}
+			App.Logger.WriteLine("LoadBackup::Backups", "Backup '" + name + "' loaded successfully.");
+			App.FastFlags.Save();
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteException("LoadBackup::Backups", ex);
+			Frontend.ShowMessageBox("Failed to load backup:\n" + ex.Message, MessageBoxImage.Hand);
+		}
+	}
 }

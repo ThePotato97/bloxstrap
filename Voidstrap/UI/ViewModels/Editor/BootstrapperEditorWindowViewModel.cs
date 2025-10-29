@@ -1,84 +1,75 @@
-﻿using Bloxstrap.UI.Elements.Bootstrapper;
-using CommunityToolkit.Mvvm.Input;
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using CommunityToolkit.Mvvm.Input;
+using Voidstrap.Resources;
+using Voidstrap.UI.Elements.Bootstrapper;
 
-namespace Bloxstrap.UI.ViewModels.Editor
+namespace Voidstrap.UI.ViewModels.Editor;
+
+public class BootstrapperEditorWindowViewModel : NotifyPropertyChangedViewModel
 {
-    public class BootstrapperEditorWindowViewModel : NotifyPropertyChangedViewModel
-    {
-        private CustomDialog? _dialog = null;
+	private CustomDialog? _dialog;
 
-        public ICommand PreviewCommand => new RelayCommand(Preview);
-        public ICommand SaveCommand => new RelayCommand(Save);
-        public ICommand OpenThemeFolderCommand => new RelayCommand(OpenThemeFolder);
+	public ICommand PreviewCommand => new RelayCommand(Preview);
 
-        public Action<bool, string> ThemeSavedCallback { get; set; } = null!;
+	public ICommand SaveCommand => new RelayCommand(Save);
 
-        public string Directory { get; set; } = "";
+	public ICommand OpenThemeFolderCommand => new RelayCommand(OpenThemeFolder);
 
-        public string Name { get; set; } = "";
-        public string Title { get; set; } = "Editing \"Custom Theme\"";
-        public string Code { get; set; } = "";
+	public Action<bool, string> ThemeSavedCallback { get; set; }
 
-        public bool CodeChanged { get; set; } = false;
+	public string Directory { get; set; } = "";
 
-        private void Preview()
-        {
-            const string LOG_IDENT = "BootstrapperEditorWindowViewModel::Preview";
+	public string Name { get; set; } = "";
 
-            try
-            {
-                CustomDialog dialog = new CustomDialog();
+	public string Title { get; set; } = "Editing \"Custom Theme\"";
 
-                dialog.ApplyCustomTheme(Name, Code);
+	public string Code { get; set; } = "";
 
-                _dialog?.CloseBootstrapper();
-                _dialog = dialog;
+	public bool CodeChanged { get; set; }
 
-                dialog.Message = Strings.Bootstrapper_StylePreview_TextCancel;
-                dialog.CancelEnabled = true;
-                dialog.ShowBootstrapper();
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Failed to preview custom theme");
-                App.Logger.WriteException(LOG_IDENT, ex);
+	private void Preview()
+	{
+		try
+		{
+			CustomDialog customDialog = new CustomDialog();
+			customDialog.ApplyCustomTheme(Name, Code);
+			_dialog?.CloseBootstrapper();
+			_dialog = customDialog;
+			customDialog.Message = Strings.Bootstrapper_StylePreview_TextCancel;
+			customDialog.CancelEnabled = true;
+			customDialog.ShowBootstrapper();
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("BootstrapperEditorWindowViewModel::Preview", "Failed to preview custom theme");
+			App.Logger.WriteException("BootstrapperEditorWindowViewModel::Preview", ex);
+			Frontend.ShowMessageBox("Failed to preview theme: " + ex.Message, MessageBoxImage.Hand);
+		}
+	}
 
-                Frontend.ShowMessageBox(string.Format(Strings.CustomTheme_Editor_Errors_PreviewFailed, ex.Message), MessageBoxImage.Error, MessageBoxButton.OK);
-            }
-        }
+	private void Save()
+	{
+		string path = Path.Combine(Directory, "Theme.xml");
+		try
+		{
+			File.WriteAllText(path, Code);
+			CodeChanged = false;
+			ThemeSavedCallback(arg1: true, "Your theme has been saved!");
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteLine("BootstrapperEditorWindowViewModel::Save", "Failed to save custom theme");
+			App.Logger.WriteException("BootstrapperEditorWindowViewModel::Save", ex);
+			ThemeSavedCallback(arg1: false, ex.Message);
+		}
+	}
 
-        private void Save()
-        {
-            const string LOG_IDENT = "BootstrapperEditorWindowViewModel::Save";
-
-            string path = Path.Combine(Directory, "Theme.xml");
-
-            try
-            {
-                File.WriteAllText(path, Code);
-                CodeChanged = false;
-                ThemeSavedCallback.Invoke(true, Strings.CustomTheme_Editor_Save_Success_Description);
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Failed to save custom theme");
-                App.Logger.WriteException(LOG_IDENT, ex);
-
-                //Frontend.ShowMessageBox($"Failed to save theme: {ex.Message}", MessageBoxImage.Error, MessageBoxButton.OK);
-                ThemeSavedCallback.Invoke(false, ex.Message);
-            }
-        }
-
-        private void OpenThemeFolder()
-        {
-            Process.Start("explorer.exe", Directory);
-        }
-    }
+	private void OpenThemeFolder()
+	{
+		Process.Start("explorer.exe", Directory);
+	}
 }

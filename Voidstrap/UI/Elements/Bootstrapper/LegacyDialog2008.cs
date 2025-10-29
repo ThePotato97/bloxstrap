@@ -1,60 +1,150 @@
+using System;
+using System.ComponentModel;
+using System.Drawing;
 using System.Windows.Forms;
+using Voidstrap.Resources;
+using Voidstrap.UI.Elements.Bootstrapper.Base;
 
-using Bloxstrap.UI.Elements.Bootstrapper.Base;
+namespace Voidstrap.UI.Elements.Bootstrapper;
 
-namespace Bloxstrap.UI.Elements.Bootstrapper
+public class LegacyDialog2008 : WinFormsDialogBase
 {
-    // windows: https://youtu.be/VpduiruysuM?t=18
-    // mac: https://youtu.be/ncHhbcVDRgQ?t=63
+	private IContainer components;
 
-    public partial class LegacyDialog2008 : WinFormsDialogBase
-    {
-        protected override string _message
-        {
-            get => labelMessage.Text;
-            set => labelMessage.Text = value;
-        }
+	private Label labelMessage;
 
-        protected override ProgressBarStyle _progressStyle
-        {
-            get => ProgressBar.Style;
-            set => ProgressBar.Style = value;
-        }
+	private ProgressBar ProgressBar;
 
-        protected override int _progressMaximum
-        {
-            get => ProgressBar.Maximum;
-            set => ProgressBar.Maximum = value;
-        }
+	private Button buttonCancel;
 
-        protected override int _progressValue
-        {
-            get => ProgressBar.Value;
-            set => ProgressBar.Value = value;
-        }
+	protected override string _message
+	{
+		get
+		{
+			return labelMessage.Text;
+		}
+		set
+		{
+			labelMessage.Text = value;
+		}
+	}
 
-        protected override bool _cancelEnabled
-        {
-            get => this.buttonCancel.Enabled;
-            set => this.buttonCancel.Enabled = value;
-        }
+	protected override ProgressBarStyle _progressStyle
+	{
+		get
+		{
+			return ProgressBar.Style;
+		}
+		set
+		{
+			ProgressBar.Style = value;
+		}
+	}
 
-        public LegacyDialog2008()
-        {
-            InitializeComponent();
+	protected override int _progressMaximum
+	{
+		get
+		{
+			return ProgressBar.Maximum;
+		}
+		set
+		{
+			ProgressBar.Maximum = value;
+		}
+	}
 
-            this.buttonCancel.Text = Strings.Common_Cancel;
+	protected override int _progressValue
+	{
+		get
+		{
+			return ProgressBar.Value;
+		}
+		set
+		{
+			ProgressBar.Value = value;
+		}
+	}
 
-            ScaleWindow();
-            SetupDialog();
+	protected override bool _cancelEnabled
+	{
+		get
+		{
+			return buttonCancel.Enabled;
+		}
+		set
+		{
+			buttonCancel.Enabled = value;
+		}
+	}
 
-            this.ProgressBar.RightToLeft = this.RightToLeft;
-            this.ProgressBar.RightToLeftLayout = this.RightToLeftLayout;
-        }
+	public LegacyDialog2008()
+	{
+		InitializeComponent();
+		buttonCancel.Text = Strings.Common_Cancel;
+		ScaleWindow();
+		SetupDialog();
+		ProgressBar.RightToLeft = RightToLeft;
+		ProgressBar.RightToLeftLayout = RightToLeftLayout;
+	}
 
-        private void LegacyDialog2008_Load(object sender, EventArgs e)
-        {
-            this.Activate();
-        }
-    }
+	private void LegacyDialog2008_Load(object sender, EventArgs e)
+	{
+		Activate();
+	}
+
+	protected override void Dispose(bool disposing)
+	{
+		if (disposing && components != null)
+		{
+			components.Dispose();
+		}
+		base.Dispose(disposing);
+	}
+
+	private void InitializeComponent()
+	{
+		this.labelMessage = new System.Windows.Forms.Label();
+		this.ProgressBar = new System.Windows.Forms.ProgressBar();
+		this.buttonCancel = new System.Windows.Forms.Button();
+		base.SuspendLayout();
+		this.labelMessage.Font = new System.Drawing.Font("Tahoma", 8.25f, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point);
+		this.labelMessage.Location = new System.Drawing.Point(12, 16);
+		this.labelMessage.Name = "labelMessage";
+		this.labelMessage.Size = new System.Drawing.Size(287, 17);
+		this.labelMessage.TabIndex = 0;
+		this.labelMessage.Text = "Please wait...";
+		this.ProgressBar.Location = new System.Drawing.Point(15, 47);
+		this.ProgressBar.MarqueeAnimationSpeed = 33;
+		this.ProgressBar.Name = "ProgressBar";
+		this.ProgressBar.Size = new System.Drawing.Size(281, 20);
+		this.ProgressBar.Style = System.Windows.Forms.ProgressBarStyle.Marquee;
+		this.ProgressBar.TabIndex = 1;
+		this.buttonCancel.Enabled = false;
+		this.buttonCancel.Font = new System.Drawing.Font("Tahoma", 8.25f, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point);
+		this.buttonCancel.Location = new System.Drawing.Point(221, 83);
+		this.buttonCancel.Name = "buttonCancel";
+		this.buttonCancel.Size = new System.Drawing.Size(75, 23);
+		this.buttonCancel.TabIndex = 3;
+		this.buttonCancel.Text = "Cancel";
+		this.buttonCancel.UseVisualStyleBackColor = true;
+		this.buttonCancel.Click += new System.EventHandler(base.ButtonCancel_Click);
+		base.AutoScaleDimensions = new System.Drawing.SizeF(7f, 17f);
+		base.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
+		base.ClientSize = new System.Drawing.Size(311, 122);
+		base.Controls.Add(this.buttonCancel);
+		base.Controls.Add(this.ProgressBar);
+		base.Controls.Add(this.labelMessage);
+		this.Font = new System.Drawing.Font("Segoe UI", 9.75f, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point);
+		base.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedSingle;
+		base.MaximizeBox = false;
+		this.MaximumSize = new System.Drawing.Size(327, 161);
+		base.MinimizeBox = false;
+		this.MinimumSize = new System.Drawing.Size(327, 161);
+		base.Name = "LegacyDialog2008";
+		base.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
+		this.Text = "LegacyDialog2008";
+		base.FormClosing += new System.Windows.Forms.FormClosingEventHandler(base.Dialog_FormClosing);
+		base.Load += new System.EventHandler(LegacyDialog2008_Load);
+		base.ResumeLayout(false);
+	}
 }

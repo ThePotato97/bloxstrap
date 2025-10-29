@@ -1,9 +1,9 @@
-﻿namespace Bloxstrap.Models.APIs.Roblox
+using System.Text.Json.Serialization;
+
+namespace Voidstrap.Models.APIs.Roblox;
+
+public class UniverseIdResponse
 {
-    // lmao its just one property
-    public class UniverseIdResponse
-    {
-        [JsonPropertyName("universeId")]
-        public long UniverseId { get; set; }
-    }
+	[JsonPropertyName("universeId")]
+	public long UniverseId { get; set; }
 }

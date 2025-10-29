@@ -1,123 +1,129 @@
-﻿using Microsoft.Win32;
+using System;
+using System.Collections.Generic;
+using Microsoft.Win32;
+using Voidstrap.Extensions;
 
-namespace Bloxstrap.Utility
+namespace Voidstrap.Utility;
+
+internal static class WindowsRegistry
 {
-    static class WindowsRegistry
-    {
-        private const string RobloxPlaceKey = "Roblox.Place";
-        
-        public static readonly List<RegistryKey> Roots = new() { Registry.CurrentUser, Registry.LocalMachine };
+	private const string RobloxPlaceKey = "Roblox.Place";
 
-        public static void RegisterProtocol(string key, string name, string handler, string handlerParam = "%1")
-        {
-            string handlerArgs = $"\"{handler}\" {handlerParam}";
+	public static readonly List<RegistryKey> Roots = new List<RegistryKey>
+	{
+		Registry.CurrentUser,
+		Registry.LocalMachine
+	};
 
-            using var uriKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{key}");
-            using var uriIconKey = uriKey.CreateSubKey("DefaultIcon");
-            using var uriCommandKey = uriKey.CreateSubKey(@"shell\open\command");
+	public static void RegisterProtocol(string key, string name, string handler, string handlerParam = "%1")
+	{
+		string text = "\"" + handler + "\" " + handlerParam;
+		using RegistryKey registryKey = Registry.CurrentUser.CreateSubKey("Software\\Classes\\" + key);
+		using RegistryKey registryKey2 = registryKey.CreateSubKey("DefaultIcon");
+		using RegistryKey registryKey3 = registryKey.CreateSubKey("shell\\open\\command");
+		if (registryKey.GetValue("") == null)
+		{
+			registryKey.SetValueSafe("", "URL: " + name + " Protocol");
+			registryKey.SetValueSafe("URL Protocol", "");
+		}
+		if (registryKey3.GetValue("") as string != text)
+		{
+			registryKey2.SetValueSafe("", handler);
+			registryKey3.SetValueSafe("", text);
+		}
+	}
 
-            if (uriKey.GetValue("") is null)
-            {
-                uriKey.SetValueSafe("", $"URL: {name} Protocol");
-                uriKey.SetValueSafe("URL Protocol", "");
-            }
+	public static void RegisterPlayer()
+	{
+		RegisterPlayer(Paths.Application, "-player \"%1\"");
+	}
 
-            if (uriCommandKey.GetValue("") as string != handlerArgs)
-            {
-                uriIconKey.SetValueSafe("", handler);
-                uriCommandKey.SetValueSafe("", handlerArgs);
-            }
-        }
+	public static void RegisterPlayer(string handler, string handlerParam)
+	{
+		RegisterProtocol("roblox", "Roblox", handler, handlerParam);
+		RegisterProtocol("roblox-player", "Roblox", handler, handlerParam);
+	}
 
-        /// <summary>
-        /// Registers Roblox Player protocols for Bloxstrap
-        /// </summary>
-        public static void RegisterPlayer() => RegisterPlayer(Paths.Application, "-player \"%1\"");
+	public static void RegisterStudio()
+	{
+		RegisterStudioProtocol(Paths.Application, "-studio \"%1\"");
+		RegisterStudioFileClass(Paths.Application, "-studio \"%1\"");
+		RegisterStudioFileTypes();
+	}
 
-        public static void RegisterPlayer(string handler, string handlerParam)
-        {
-            RegisterProtocol("roblox", "Roblox", handler, handlerParam);
-            RegisterProtocol("roblox-player", "Roblox", handler, handlerParam);
-        }
+	public static void RegisterStudioProtocol(string handler, string handlerParam)
+	{
+		RegisterProtocol("roblox-studio", "Roblox", handler, handlerParam);
+		RegisterProtocol("roblox-studio-auth", "Roblox", handler, handlerParam);
+	}
 
-        /// <summary>
-        /// Registers all Roblox Studio classes for Bloxstrap
-        /// </summary>
-        public static void RegisterStudio()
-        {
-            RegisterStudioProtocol(Paths.Application, "-studio \"%1\"");
-            RegisterStudioFileClass(Paths.Application, "-studio \"%1\"");
-            RegisterStudioFileTypes();
-        }
+	public static void RegisterStudioFileTypes()
+	{
+		RegisterStudioFileType(".rbxl");
+		RegisterStudioFileType(".rbxlx");
+	}
 
-        /// <summary>
-        /// Registers roblox-studio and roblox-studio-auth protocols
-        /// </summary>
-        /// <param name="handler"></param>
-        /// <param name="handlerParam"></param>
-        public static void RegisterStudioProtocol(string handler, string handlerParam)
-        {
-            RegisterProtocol("roblox-studio", "Roblox", handler, handlerParam);
-            RegisterProtocol("roblox-studio-auth", "Roblox", handler, handlerParam);
-        }
+	public static void RegisterStudioFileClass(string handler, string handlerParam)
+	{
+		string text = "\"" + handler + "\" " + handlerParam;
+		string text2 = handler + ",0";
+		using RegistryKey registryKey = Registry.CurrentUser.CreateSubKey("Software\\Classes\\Roblox.Place");
+		using RegistryKey registryKey2 = registryKey.CreateSubKey("DefaultIcon");
+		using RegistryKey registryKey3 = registryKey.CreateSubKey("shell\\Open");
+		using RegistryKey registryKey4 = registryKey3.CreateSubKey("command");
+		if (registryKey.GetValue("") as string != "Roblox Place")
+		{
+			registryKey.SetValueSafe("", "Roblox Place");
+		}
+		if (registryKey4.GetValue("") as string != text)
+		{
+			registryKey4.SetValueSafe("", text);
+		}
+		if (registryKey3.GetValue("") as string != "Open")
+		{
+			registryKey3.SetValueSafe("", "Open");
+		}
+		if (registryKey2.GetValue("") as string != text2)
+		{
+			registryKey2.SetValueSafe("", text2);
+		}
+	}
 
-        /// <summary>
-        /// Registers file associations for Roblox.Place class
-        /// </summary>
-        public static void RegisterStudioFileTypes()
-        {
-            RegisterStudioFileType(".rbxl");
-            RegisterStudioFileType(".rbxlx");
-        }
+	public static void RegisterStudioFileType(string key)
+	{
+		using RegistryKey registryKey = Registry.CurrentUser.CreateSubKey("Software\\Classes\\" + key);
+		registryKey.CreateSubKey("Roblox.Place\\ShellNew");
+		if (registryKey.GetValue("") as string != "Roblox.Place")
+		{
+			registryKey.SetValueSafe("", "Roblox.Place");
+		}
+	}
 
-        /// <summary>
-        /// Registers Roblox.Place class
-        /// </summary>
-        /// <param name="handler"></param>
-        /// <param name="handlerParam"></param>
-        public static void RegisterStudioFileClass(string handler, string handlerParam)
-        {
-            const string keyValue = "Roblox Place";
-            string handlerArgs = $"\"{handler}\" {handlerParam}";
-            string iconValue = $"{handler},0";
+	public static void RegisterApis()
+	{
+		RegistryKey? registryKey = Registry.CurrentUser.OpenSubKey("Software\\Voidstrap", writable: false);
+		if (registryKey == null)
+		{
+			Register();
+		}
+		registryKey?.Dispose();
+		static void Register()
+		{
+			using RegistryKey registryKey2 = Registry.CurrentUser.CreateSubKey("Software\\Voidstrap");
+			registryKey2.SetValueSafe("ApplicationPath", Paths.Application);
+			registryKey2.SetValueSafe("InstallationPath", Paths.Base);
+		}
+	}
 
-            using RegistryKey uriKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + RobloxPlaceKey);
-            using RegistryKey uriIconKey = uriKey.CreateSubKey("DefaultIcon");
-            using RegistryKey uriOpenKey = uriKey.CreateSubKey(@"shell\Open");
-            using RegistryKey uriCommandKey = uriOpenKey.CreateSubKey(@"command");
-
-            if (uriKey.GetValue("") as string != keyValue)
-                uriKey.SetValueSafe("", keyValue);
-
-            if (uriCommandKey.GetValue("") as string != handlerArgs)
-                uriCommandKey.SetValueSafe("", handlerArgs);
-
-            if (uriOpenKey.GetValue("") as string != "Open")
-                uriOpenKey.SetValueSafe("", "Open");
-
-            if (uriIconKey.GetValue("") as string != iconValue)
-                uriIconKey.SetValueSafe("", iconValue);
-        }
-
-        public static void RegisterStudioFileType(string key)
-        {
-            using RegistryKey uriKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{key}");
-            uriKey.CreateSubKey(RobloxPlaceKey + @"\ShellNew");
-
-            if (uriKey.GetValue("") as string != RobloxPlaceKey)
-                uriKey.SetValueSafe("", RobloxPlaceKey);
-        }
-
-        public static void Unregister(string key)
-        {
-            try
-            {
-                Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\{key}");
-            }
-            catch (Exception ex)
-            {
-                App.Logger.WriteLine("Protocol::Unregister", $"Failed to unregister {key}: {ex}");
-            }
-        }
-    }
+	public static void Unregister(string key)
+	{
+		try
+		{
+			Registry.CurrentUser.DeleteSubKeyTree("Software\\Classes\\" + key);
+		}
+		catch (Exception value)
+		{
+			App.Logger.WriteLine("Protocol::Unregister", $"Failed to unregister {key}: {value}");
+		}
+	}
 }

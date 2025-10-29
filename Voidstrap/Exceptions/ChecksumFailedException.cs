@@ -1,15 +1,11 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System;
 
-namespace Bloxstrap.Exceptions
+namespace Voidstrap.Exceptions;
+
+internal class ChecksumFailedException : Exception
 {
-    internal class ChecksumFailedException : Exception
-    {
-        public ChecksumFailedException(string message) : base(message) 
-        { 
-        }
-    }
+	public ChecksumFailedException(string message)
+		: base(message)
+	{
+	}
 }

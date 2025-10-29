@@ -1,203 +1,165 @@
-﻿using Bloxstrap.Enums;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
-using System.Text;
-using System.Threading.Tasks;
-using System.Web;
-using System.Windows;
+using Voidstrap.Enums;
+using Voidstrap.Models;
 
-namespace Bloxstrap
+namespace Voidstrap;
+
+public class LaunchSettings
 {
-    public class LaunchSettings
-    {
-        public LaunchFlag MenuFlag                  { get; } = new("preferences,menu,settings");
+	private readonly Dictionary<string, LaunchFlag> _flagMap = new Dictionary<string, LaunchFlag>();
 
-        public LaunchFlag WatcherFlag               { get; } = new("watcher");
+	public LaunchFlag MenuFlag { get; } = new LaunchFlag("preferences,menu,settings");
 
-        public LaunchFlag BackgroundUpdaterFlag     { get; } = new("backgroundupdater");
+	public LaunchFlag WatcherFlag { get; } = new LaunchFlag("watcher");
 
-        public LaunchFlag QuietFlag                 { get; } = new("quiet");
+	public LaunchFlag BackgroundUpdaterFlag { get; } = new LaunchFlag("backgroundupdater");
 
-        public LaunchFlag UninstallFlag             { get; } = new("uninstall");
+	public LaunchFlag QuietFlag { get; } = new LaunchFlag("quiet");
 
-        public LaunchFlag NoLaunchFlag              { get; } = new("nolaunch");
-        
-        public LaunchFlag TestModeFlag              { get; } = new("testmode");
+	public LaunchFlag UninstallFlag { get; } = new LaunchFlag("uninstall");
 
-        public LaunchFlag NoGPUFlag                 { get; } = new("nogpu");
+	public LaunchFlag NoLaunchFlag { get; } = new LaunchFlag("nolaunch");
 
-        public LaunchFlag UpgradeFlag               { get; } = new("upgrade");
-        
-        public LaunchFlag PlayerFlag                { get; } = new("player");
-        
-        public LaunchFlag StudioFlag                { get; } = new("studio");
+	public LaunchFlag TestModeFlag { get; } = new LaunchFlag("testmode");
 
-        public LaunchFlag VersionFlag               { get; } = new("version");
+	public LaunchFlag NoGPUFlag { get; } = new LaunchFlag("nogpu");
 
-        public LaunchFlag ChannelFlag               { get; } = new("channel");
+	public LaunchFlag UpgradeFlag { get; } = new LaunchFlag("upgrade");
 
-        public LaunchFlag ForceFlag                 { get; } = new("force");
+	public LaunchFlag PlayerFlag { get; } = new LaunchFlag("player");
 
-#if DEBUG
-        public bool BypassUpdateCheck => true;
-#else
-        public bool BypassUpdateCheck => UninstallFlag.Active || WatcherFlag.Active;
-#endif
+	public LaunchFlag StudioFlag { get; } = new LaunchFlag("studio");
 
-        public LaunchMode RobloxLaunchMode { get; set; } = LaunchMode.None;
+	public LaunchFlag VersionFlag { get; } = new LaunchFlag("version");
 
-        public string RobloxLaunchArgs { get; set; } = "";
+	public LaunchFlag ChannelFlag { get; } = new LaunchFlag("channel");
 
-        /// <summary>
-        /// Original launch arguments
-        /// </summary>
-        public string[] Args { get; private set; }
+	public LaunchFlag ForceFlag { get; } = new LaunchFlag("force");
 
-        public LaunchSettings(string[] args)
-        {
-            const string LOG_IDENT = "LaunchSettings::LaunchSettings";
+	public LaunchFlag BloxshadeFlag { get; } = new LaunchFlag("bloxshade");
 
-#if DEBUG
-            App.Logger.WriteLine(LOG_IDENT, $"Launched with arguments: {string.Join(' ', args)}");
-#endif
+	public bool BypassUpdateCheck
+	{
+		get
+		{
+			if (!UninstallFlag.Active)
+			{
+				return WatcherFlag.Active;
+			}
+			return true;
+		}
+	}
 
-            Args = args;
+	public LaunchMode RobloxLaunchMode { get; set; }
 
-            Dictionary<string, LaunchFlag> flagMap = new();
+	public string RobloxLaunchArgs { get; set; } = "";
 
-            // build flag map
-            foreach (var prop in this.GetType().GetProperties())
-            {
-                if (prop.PropertyType != typeof(LaunchFlag))
-                    continue;
+	public string[] Args { get; private set; }
 
-                if (prop.GetValue(this) is not LaunchFlag flag)
-                    continue;
+	public LaunchSettings(string[] args)
+	{
+		Args = args;
+		PropertyInfo[] properties = GetType().GetProperties();
+		foreach (PropertyInfo propertyInfo in properties)
+		{
+			if (!(propertyInfo.PropertyType != typeof(LaunchFlag)) && propertyInfo.GetValue(this) is LaunchFlag launchFlag)
+			{
+				string[] array = launchFlag.Identifiers.Split(',');
+				foreach (string key in array)
+				{
+					_flagMap.Add(key, launchFlag);
+				}
+			}
+		}
+		int num = 0;
+		if (Args.Length >= 1)
+		{
+			string text = Args[0];
+			if (text.StartsWith("roblox:", StringComparison.OrdinalIgnoreCase) || text.StartsWith("roblox-player:", StringComparison.OrdinalIgnoreCase))
+			{
+				App.Logger.WriteLine("LaunchSettings", "Got Roblox player argument");
+				RobloxLaunchMode = LaunchMode.Player;
+				RobloxLaunchArgs = text;
+				num = 1;
+			}
+		}
+		for (int k = num; k < Args.Length; k++)
+		{
+			string text2 = Args[k];
+			if (!text2.StartsWith('-'))
+			{
+				App.Logger.WriteLine("LaunchSettings", "Invalid argument: " + text2);
+				continue;
+			}
+			string text3 = text2;
+			string text4 = text3.Substring(1, text3.Length - 1);
+			if (!_flagMap.TryGetValue(text4, out LaunchFlag value) || value == null)
+			{
+				App.Logger.WriteLine("LaunchSettings", "Unknown argument: " + text4);
+				continue;
+			}
+			value.Active = true;
+			if (k < Args.Length - 1)
+			{
+				string text5 = Args[k + 1];
+				if (text5 != null && !text5.StartsWith('-'))
+				{
+					value.Data = text5;
+					k++;
+					App.Logger.WriteLine("LaunchSettings", "Identifier '" + text4 + "' is active with data");
+					continue;
+				}
+			}
+			App.Logger.WriteLine("LaunchSettings", "Identifier '" + text4 + "' is active");
+		}
+		if (PlayerFlag.Active)
+		{
+			ParsePlayer(PlayerFlag.Data);
+		}
+		else if (StudioFlag.Active)
+		{
+			ParseStudio(StudioFlag.Data);
+		}
+	}
 
-                foreach (string identifier in flag.Identifiers.Split(','))
-                    flagMap.Add(identifier, flag);
-            }
+	private void ParsePlayer(string? data)
+	{
+		RobloxLaunchMode = LaunchMode.Player;
+		if (!string.IsNullOrEmpty(data))
+		{
+			App.Logger.WriteLine("LaunchSettings::ParsePlayer", "Got Roblox launch arguments");
+			RobloxLaunchArgs = data;
+		}
+		else
+		{
+			App.Logger.WriteLine("LaunchSettings::ParsePlayer", "No Roblox launch arguments were provided");
+		}
+	}
 
-            int startIdx = 0;
-
-            // infer roblox launch uris
-            if (Args.Length >= 1)
-            {
-                string arg = Args[0];
-
-                if (arg.StartsWith("roblox:", StringComparison.OrdinalIgnoreCase) 
-                    || arg.StartsWith("roblox-player:", StringComparison.OrdinalIgnoreCase))
-                {
-                    App.Logger.WriteLine(LOG_IDENT, "Got Roblox player argument");
-                    RobloxLaunchMode = LaunchMode.Player;
-                    RobloxLaunchArgs = arg;
-                    startIdx = 1;
-                }
-                else if (arg.StartsWith("version-"))
-                {
-                    App.Logger.WriteLine(LOG_IDENT, "Got version argument");
-                    VersionFlag.Active = true;
-                    VersionFlag.Data = arg;
-                    startIdx = 1;
-                }
-            }
-
-            // parse
-            for (int i = startIdx; i < Args.Length; i++)
-            {
-                string arg = Args[i];
-
-                if (!arg.StartsWith('-'))
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Invalid argument: {arg}");
-                    continue;
-                }
-
-                string identifier = arg[1..];
-
-                if (!flagMap.TryGetValue(identifier, out LaunchFlag? flag) || flag is null)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Unknown argument: {identifier}");
-                    continue;
-                }
-
-                if (flag.Active)
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Tried to set {identifier} flag twice");
-                    continue;
-                }
-
-                flag.Active = true;
-
-                if (i < Args.Length - 1 && Args[i+1] is string nextArg && !nextArg.StartsWith('-'))
-                {
-                    flag.Data = nextArg;
-                    i++;
-                    App.Logger.WriteLine(LOG_IDENT, $"Identifier '{identifier}' is active with data");
-                }
-                else
-                {
-                    App.Logger.WriteLine(LOG_IDENT, $"Identifier '{identifier}' is active");
-                }
-            }
-
-            if (VersionFlag.Active)
-                RobloxLaunchMode = LaunchMode.Unknown; // determine in bootstrapper
-
-            if (PlayerFlag.Active)
-                ParsePlayer(PlayerFlag.Data);
-            else if (StudioFlag.Active)
-                ParseStudio(StudioFlag.Data);
-        }
-
-        private void ParsePlayer(string? data)
-        {
-            const string LOG_IDENT = "LaunchSettings::ParsePlayer";
-
-            RobloxLaunchMode = LaunchMode.Player;
-
-            if (!String.IsNullOrEmpty(data))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Got Roblox launch arguments");
-                RobloxLaunchArgs = data;
-            }
-            else
-            {
-                App.Logger.WriteLine(LOG_IDENT, "No Roblox launch arguments were provided");
-            }
-        }
-
-        private void ParseStudio(string? data)
-        {
-            const string LOG_IDENT = "LaunchSettings::ParseStudio";
-
-            RobloxLaunchMode = LaunchMode.Studio;
-
-            if (String.IsNullOrEmpty(data))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "No Roblox launch arguments were provided");
-                return;
-            }
-
-            if (data.StartsWith("roblox-studio:"))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Got Roblox Studio launch arguments");
-                RobloxLaunchArgs = data;
-            }
-            else if (data.StartsWith("roblox-studio-auth:"))
-            {
-                App.Logger.WriteLine(LOG_IDENT, "Got Roblox Studio Auth launch arguments");
-                RobloxLaunchMode = LaunchMode.StudioAuth;
-                RobloxLaunchArgs = data;
-            }
-            else
-            {
-                // likely a local path
-                App.Logger.WriteLine(LOG_IDENT, "Got Roblox Studio local place file");
-                RobloxLaunchArgs = $"-task EditFile -localPlaceFile \"{data}\"";
-            }
-        }
-    }
+	private void ParseStudio(string? data)
+	{
+		RobloxLaunchMode = LaunchMode.Studio;
+		if (string.IsNullOrEmpty(data))
+		{
+			App.Logger.WriteLine("LaunchSettings::ParseStudio", "No Roblox launch arguments were provided");
+		}
+		else if (data.StartsWith("roblox-studio:"))
+		{
+			App.Logger.WriteLine("LaunchSettings::ParseStudio", "Got Roblox Studio launch arguments");
+			RobloxLaunchArgs = data;
+		}
+		else if (data.StartsWith("roblox-studio-auth:"))
+		{
+			App.Logger.WriteLine("LaunchSettings::ParseStudio", "Got Roblox Studio Auth launch arguments");
+			RobloxLaunchMode = LaunchMode.StudioAuth;
+			RobloxLaunchArgs = data;
+		}
+		else
+		{
+			App.Logger.WriteLine("LaunchSettings::ParseStudio", "Got Roblox Studio local place file");
+			RobloxLaunchArgs = "-task EditFile -localPlaceFile \"" + data + "\"";
+		}
+	}
 }

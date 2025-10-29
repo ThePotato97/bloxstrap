@@ -1,103 +1,128 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using Voidstrap.Exceptions;
+using Voidstrap.Models.APIs.Roblox;
 
-namespace Bloxstrap.Utility
+namespace Voidstrap.Utility;
+
+internal static class Thumbnails
 {
-    internal static class Thumbnails
-    {
-        // TODO: remove requests from list once they're finished or failed
-        /// <remarks>
-        /// Returned array may contain null values
-        /// </remarks>
-        public static async Task<string?[]> GetThumbnailUrlsAsync(List<ThumbnailRequest> requests, CancellationToken token)
-        {
-            const string LOG_IDENT = "Thumbnails::GetThumbnailUrlsAsync";
-            const int RETRIES = 5;
-            const int RETRY_TIME_INCREMENT = 500; // ms
+	private const int RETRIES = 5;
 
-            string?[] urls = new string?[requests.Count];
+	private const int RETRY_TIME_INCREMENT = 500;
 
-            // assign unique request ids to each request
-            for (int i = 0; i < requests.Count; i++)
-                requests[i].RequestId = i.ToString();
+	public static async Task<string?[]> GetThumbnailUrlsAsync(List<ThumbnailRequest> requests, CancellationToken token)
+	{
+		string?[] urls = new string[requests.Count];
+		for (int i = 0; i < requests.Count; i++)
+		{
+			requests[i].RequestId = i.ToString();
+		}
+		ThumbnailResponse[] response = null;
+		for (int attempt = 1; attempt <= 5; attempt++)
+		{
+			ThumbnailBatchResponse thumbnailBatchResponse = await PostWithRetriesAsync<ThumbnailBatchResponse>("https://thumbnails.roblox.com/v1/batch", requests, token);
+			if (thumbnailBatchResponse == null)
+			{
+				throw new InvalidHTTPResponseException("Deserialised ThumbnailBatchResponse is null");
+			}
+			response = thumbnailBatchResponse.Data;
+			if (response.All((ThumbnailResponse x) => x.State != "Pending"))
+			{
+				break;
+			}
+			if (attempt == 5)
+			{
+				App.Logger.WriteLine("Thumbnails::GetThumbnailUrlsAsync", "Ran out of retries");
+			}
+			else
+			{
+				await Task.Delay(500 * attempt, token);
+			}
+		}
+		ThumbnailResponse[] array = response;
+		foreach (ThumbnailResponse thumbnailResponse in array)
+		{
+			if (thumbnailResponse.State == "Pending")
+			{
+				App.Logger.WriteLine("Thumbnails::GetThumbnailUrlsAsync", $"{thumbnailResponse.TargetId} is still pending");
+			}
+			else if (thumbnailResponse.State == "Error")
+			{
+				App.Logger.WriteLine("Thumbnails::GetThumbnailUrlsAsync", $"{thumbnailResponse.TargetId} got error code {thumbnailResponse.ErrorCode} ({thumbnailResponse.ErrorMessage})");
+			}
+			else if (thumbnailResponse.State != "Completed")
+			{
+				App.Logger.WriteLine("Thumbnails::GetThumbnailUrlsAsync", $"{thumbnailResponse.TargetId} got \"{thumbnailResponse.State}\"");
+			}
+			urls[int.Parse(thumbnailResponse.RequestId)] = thumbnailResponse.ImageUrl;
+		}
+		return urls;
+	}
 
-            var payload = new StringContent(JsonSerializer.Serialize(requests));
+	public static async Task<string?> GetThumbnailUrlAsync(ThumbnailRequest request, CancellationToken token)
+	{
+		request.RequestId = "0";
+		ThumbnailResponse response = null;
+		for (int attempt = 1; attempt <= 5; attempt++)
+		{
+			ThumbnailBatchResponse thumbnailBatchResponse = await PostWithRetriesAsync<ThumbnailBatchResponse>("https://thumbnails.roblox.com/v1/batch", new ThumbnailRequest[1] { request }, token);
+			if (thumbnailBatchResponse == null)
+			{
+				throw new InvalidHTTPResponseException("Deserialised ThumbnailBatchResponse is null");
+			}
+			response = thumbnailBatchResponse.Data[0];
+			if (response.State != "Pending")
+			{
+				break;
+			}
+			if (attempt == 5)
+			{
+				App.Logger.WriteLine("Thumbnails::GetThumbnailUrlAsync", "Ran out of retries");
+			}
+			else
+			{
+				await Task.Delay(500 * attempt, token);
+			}
+		}
+		if (response.State == "Pending")
+		{
+			App.Logger.WriteLine("Thumbnails::GetThumbnailUrlAsync", $"{response.TargetId} is still pending");
+		}
+		else if (response.State == "Error")
+		{
+			App.Logger.WriteLine("Thumbnails::GetThumbnailUrlAsync", $"{response.TargetId} got error code {response.ErrorCode} ({response.ErrorMessage})");
+		}
+		else if (response.State != "Completed")
+		{
+			App.Logger.WriteLine("Thumbnails::GetThumbnailUrlAsync", $"{response.TargetId} got \"{response.State}\"");
+		}
+		return response.ImageUrl;
+	}
 
-            ThumbnailResponse[] response = null!;
-
-            for (int i = 1; i <= RETRIES; i++)
-            {
-                var json = await App.HttpClient.PostFromJsonWithRetriesAsync<ThumbnailBatchResponse>("https://thumbnails.roblox.com/v1/batch", payload, 3, token);
-                if (json == null)
-                    throw new InvalidHTTPResponseException("Deserialised ThumbnailBatchResponse is null");
-
-                response = json.Data;
-
-                bool finished = response.All(x => x.State != "Pending");
-                if (finished)
-                    break;
-
-                if (i == RETRIES)
-                    App.Logger.WriteLine(LOG_IDENT, "Ran out of retries");
-                else
-                    await Task.Delay(RETRY_TIME_INCREMENT * i, token);
-            }
-
-            foreach (var item in response)
-            {
-                if (item.State == "Pending")
-                    App.Logger.WriteLine(LOG_IDENT, $"{item.TargetId} is still pending");
-                else if (item.State == "Error")
-                    App.Logger.WriteLine(LOG_IDENT, $"{item.TargetId} got error code {item.ErrorCode} ({item.ErrorMessage})");
-                else if (item.State != "Completed")
-                    App.Logger.WriteLine(LOG_IDENT, $"{item.TargetId} got \"{item.State}\"");
-
-                urls[int.Parse(item.RequestId)] = item.ImageUrl;
-            }
-
-            return urls;
-        }
-
-        public static async Task<string?> GetThumbnailUrlAsync(ThumbnailRequest request, CancellationToken token)
-        {
-            const string LOG_IDENT = "Thumbnails::GetThumbnailUrlAsync";
-            const int RETRIES = 5;
-            const int RETRY_TIME_INCREMENT = 500; // ms
-
-            request.RequestId = "0";
-
-            var payload = new StringContent(JsonSerializer.Serialize(new ThumbnailRequest[] { request }));
-
-            ThumbnailResponse response = null!;
-
-            for (int i = 1; i <= RETRIES; i++)
-            {
-                var json = await App.HttpClient.PostFromJsonWithRetriesAsync<ThumbnailBatchResponse>("https://thumbnails.roblox.com/v1/batch", payload, 3, token);
-                if (json == null)
-                    throw new InvalidHTTPResponseException("Deserialised ThumbnailBatchResponse is null");
-
-                response = json.Data[0];
-
-                if (response.State != "Pending")
-                    break;
-
-                if (i == RETRIES)
-                    App.Logger.WriteLine(LOG_IDENT, "Ran out of retries");
-                else
-                    await Task.Delay(RETRY_TIME_INCREMENT * i, token);
-            }
-
-            if (response.State == "Pending")
-                App.Logger.WriteLine(LOG_IDENT, $"{response.TargetId} is still pending");
-            else if (response.State == "Error")
-                App.Logger.WriteLine(LOG_IDENT, $"{response.TargetId} got error code {response.ErrorCode} ({response.ErrorMessage})");
-            else if (response.State != "Completed")
-                App.Logger.WriteLine(LOG_IDENT, $"{response.TargetId} got \"{response.State}\"");
-
-            return response.ImageUrl;
-        }
-    }
+	private static async Task<T?> PostWithRetriesAsync<T>(string url, object payload, CancellationToken token, int retries = 3)
+	{
+		for (int attempt = 1; attempt <= retries; attempt++)
+		{
+			try
+			{
+				HttpResponseMessage httpResponseMessage = await App.HttpClient.PostAsJsonAsync(url, payload, token);
+				if (httpResponseMessage.IsSuccessStatusCode)
+				{
+					return await httpResponseMessage.Content.ReadFromJsonAsync<T>(token);
+				}
+			}
+			catch (Exception ex)
+			{
+				App.Logger.WriteLine("Thumbnails::PostWithRetriesAsync", $"Attempt {attempt} failed: {ex.Message}");
+			}
+			await Task.Delay(500 * attempt, token);
+		}
+		return default(T);
+	}
 }

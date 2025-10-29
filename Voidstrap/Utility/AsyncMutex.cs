@@ -1,97 +1,80 @@
-﻿namespace Bloxstrap.Utility
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Voidstrap.Utility;
+
+public sealed class AsyncMutex : IAsyncDisposable
 {
-    // https://gist.github.com/dfederm/35c729f6218834b764fa04c219181e4e
+	private readonly bool _initiallyOwned;
 
-    public sealed class AsyncMutex : IAsyncDisposable
-    {
-        private readonly bool _initiallyOwned;
-        private readonly string _name;
-        private Task? _mutexTask;
-        private ManualResetEventSlim? _releaseEvent;
-        private CancellationTokenSource? _cancellationTokenSource;
+	private readonly string _name;
 
-        public AsyncMutex(bool initiallyOwned, string name)
-        {
-            _initiallyOwned = initiallyOwned;
-            _name = name;
-        }
+	private Task? _mutexTask;
 
-        public Task AcquireAsync(CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
+	private ManualResetEventSlim? _releaseEvent;
 
-            TaskCompletionSource taskCompletionSource = new();
+	private CancellationTokenSource? _cancellationTokenSource;
 
-            _releaseEvent = new ManualResetEventSlim();
-            _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+	public AsyncMutex(bool initiallyOwned, string name)
+	{
+		_initiallyOwned = initiallyOwned;
+		_name = name;
+	}
 
-            // Putting all mutex manipulation in its own task as it doesn't work in async contexts
-            // Note: this task should not throw.
-            _mutexTask = Task.Factory.StartNew(
-                state =>
-                {
-                    try
-                    {
-                        CancellationToken cancellationToken = _cancellationTokenSource.Token;
-                        using var mutex = new Mutex(_initiallyOwned, _name);
-                        try
-                        {
-                            // Wait for either the mutex to be acquired, or cancellation
-                            if (WaitHandle.WaitAny(new[] { mutex, cancellationToken.WaitHandle }) != 0)
-                            {
-                                taskCompletionSource.SetCanceled(cancellationToken);
-                                return;
-                            }
-                        }
-                        catch (AbandonedMutexException)
-                        {
-                            // Abandoned by another process, we acquired it.
-                        }
+	public Task AcquireAsync(CancellationToken cancellationToken)
+	{
+		cancellationToken.ThrowIfCancellationRequested();
+		TaskCompletionSource taskCompletionSource = new TaskCompletionSource();
+		_releaseEvent = new ManualResetEventSlim();
+		_cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+		_mutexTask = Task.Factory.StartNew(delegate
+		{
+			try
+			{
+				CancellationToken token = _cancellationTokenSource.Token;
+				using Mutex mutex = new Mutex(_initiallyOwned, _name);
+				try
+				{
+					if (WaitHandle.WaitAny(new WaitHandle[2] { mutex, token.WaitHandle }) != 0)
+					{
+						taskCompletionSource.SetCanceled(token);
+						return;
+					}
+				}
+				catch (AbandonedMutexException)
+				{
+				}
+				taskCompletionSource.SetResult();
+				_releaseEvent.Wait();
+				mutex.ReleaseMutex();
+			}
+			catch (OperationCanceledException)
+			{
+				taskCompletionSource.TrySetCanceled(cancellationToken);
+			}
+			catch (Exception exception)
+			{
+				taskCompletionSource.TrySetException(exception);
+			}
+		}, null, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+		return taskCompletionSource.Task;
+	}
 
-                        taskCompletionSource.SetResult();
+	public async Task ReleaseAsync()
+	{
+		_releaseEvent?.Set();
+		if (_mutexTask != null)
+		{
+			await _mutexTask;
+		}
+	}
 
-                        // Wait until the release call
-                        _releaseEvent.Wait();
-
-                        mutex.ReleaseMutex();
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        taskCompletionSource.TrySetCanceled(cancellationToken);
-                    }
-                    catch (Exception ex)
-                    {
-                        taskCompletionSource.TrySetException(ex);
-                    }
-                },
-                state: null,
-                cancellationToken,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default);
-
-            return taskCompletionSource.Task;
-        }
-
-        public async Task ReleaseAsync()
-        {
-            _releaseEvent?.Set();
-
-            if (_mutexTask != null)
-            {
-                await _mutexTask;
-            }
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            // Ensure the mutex task stops waiting for any acquire
-            _cancellationTokenSource?.Cancel();
-
-            // Ensure the mutex is released
-            await ReleaseAsync();
-
-            _releaseEvent?.Dispose();
-            _cancellationTokenSource?.Dispose();
-        }
-    }
+	public async ValueTask DisposeAsync()
+	{
+		_cancellationTokenSource?.Cancel();
+		await ReleaseAsync();
+		_releaseEvent?.Dispose();
+		_cancellationTokenSource?.Dispose();
+	}
 }

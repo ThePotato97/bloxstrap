@@ -1,31 +1,26 @@
-﻿namespace Bloxstrap.Models.Persistable
+using System.Collections.Generic;
+
+namespace Voidstrap.Models.Persistable;
+
+public class State
 {
-    public class State
-    {
-        public bool PromptWebView2Install { get; set; } = true;
+	public bool TestModeWarningShown { get; set; }
 
-        public bool ForceReinstall { get; set; } = false;
+	public bool ShowBloxshadeWarning { get; set; }
 
-        public WindowState SettingsWindow { get; set; } = new();
+	public bool IgnoreOutdatedChannel { get; set; }
 
-        #region Deprecated properties
-        /// <summary>
-        /// Deprecated, use App.RobloxState.Player
-        /// </summary>
-        public AppState? Player { private get; set; }
-        public AppState? GetDeprecatedPlayer() => Player;
+	public bool WatcherRunning { get; set; }
 
-        /// <summary>
-        /// Deprecated, use App.RobloxState.Studio
-        /// </summary>
-        public AppState? Studio { private get; set; }
-        public AppState? GetDeprecatedStudio() => Studio;
+	public bool PromptWebView2Install { get; set; } = true;
 
-        /// <summary>
-        /// Deprecated, use App.RobloxState.ModManifest
-        /// </summary>
-        public List<string>? ModManifest { private get; set; }
-        public List<string>? GetDeprecatedModManifest() => ModManifest;
-        #endregion
-    }
+	public int LastPage { get; set; }
+
+	public AppState Player { get; set; } = new AppState();
+
+	public AppState Studio { get; set; } = new AppState();
+
+	public WindowState SettingsWindow { get; set; } = new WindowState();
+
+	public List<string> ModManifest { get; set; } = new List<string>();
 }

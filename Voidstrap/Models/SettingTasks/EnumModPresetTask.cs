@@ -1,69 +1,68 @@
-﻿using Bloxstrap.Models.Entities;
-using Bloxstrap.Models.SettingTasks.Base;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Voidstrap.Models.Entities;
+using Voidstrap.Models.SettingTasks.Base;
+using Voidstrap.Utility;
 
-namespace Bloxstrap.Models.SettingTasks
+namespace Voidstrap.Models.SettingTasks;
+
+public class EnumModPresetTask<T> : EnumBaseTask<T> where T : struct, Enum
 {
-    public class EnumModPresetTask<T> : EnumBaseTask<T> where T : struct, Enum
-    {
-        private readonly Dictionary<T, Dictionary<string, ModPresetFileData>> _fileDataMap = new();
+	private readonly Dictionary<T, Dictionary<string, ModPresetFileData>> _fileDataMap = new Dictionary<T, Dictionary<string, ModPresetFileData>>();
 
-        private readonly Dictionary<T, Dictionary<string, string>> _map;
+	private readonly Dictionary<T, Dictionary<string, string>> _map;
 
-        public EnumModPresetTask(string name, Dictionary<T, Dictionary<string, string>> map) : base("ModPreset", name)
-        {
-            _map = map;
+	public EnumModPresetTask(string name, Dictionary<T, Dictionary<string, string>> map)
+		: base("ModPreset", name)
+	{
+		_map = map;
+		foreach (KeyValuePair<T, Dictionary<string, string>> item in _map)
+		{
+			Dictionary<string, ModPresetFileData> dictionary = new Dictionary<string, ModPresetFileData>();
+			foreach (KeyValuePair<string, string> item2 in item.Value)
+			{
+				ModPresetFileData modPresetFileData = new ModPresetFileData(item2.Key, item2.Value);
+				if (modPresetFileData.HashMatches() && OriginalState.Equals(default(T)))
+				{
+					OriginalState = item.Key;
+				}
+				dictionary[item2.Key] = modPresetFileData;
+			}
+			_fileDataMap[item.Key] = dictionary;
+		}
+	}
 
-            foreach (var enumPair in _map)
-            {
-                var dataMap = new Dictionary<string, ModPresetFileData>();
-
-                foreach (var resourcePair in enumPair.Value)
-                {
-                    var data = new ModPresetFileData(resourcePair.Key, resourcePair.Value);
-
-                    if (data.HashMatches() && OriginalState.Equals(default(T)))
-                        OriginalState = enumPair.Key;
-
-                    dataMap[resourcePair.Key] = data;
-                }
-
-                _fileDataMap[enumPair.Key] = dataMap;
-            }
-        }
-
-        public override void Execute()
-        {
-            if (!NewState.Equals(default(T)))
-            {
-                var resourceMap = _fileDataMap[NewState];
-
-                foreach (var resourcePair in resourceMap)
-                {
-                    var data = resourcePair.Value;
-
-                    if (!data.HashMatches())
-                    {
-                        Directory.CreateDirectory(Path.GetDirectoryName(data.FullFilePath)!);
-
-                        using var resourceStream = data.ResourceStream;
-                        using var memoryStream = new MemoryStream();
-                        data.ResourceStream.CopyTo(memoryStream);
-
-                        Filesystem.AssertReadOnly(data.FullFilePath);
-                        File.WriteAllBytes(data.FullFilePath, memoryStream.ToArray());
-                    }
-                }
-            }
-            else
-            {
-                foreach (var dataPair in _fileDataMap.First().Value)
-                {
-                    Filesystem.AssertReadOnly(dataPair.Value.FullFilePath);
-                    File.Delete(dataPair.Value.FullFilePath);
-                }
-            }
-
-            OriginalState = NewState;
-        }
-    }
+	public override void Execute()
+	{
+		if (!NewState.Equals(default(T)))
+		{
+			foreach (KeyValuePair<string, ModPresetFileData> item in _fileDataMap[NewState])
+			{
+				ModPresetFileData value = item.Value;
+				if (value.HashMatches())
+				{
+					continue;
+				}
+				Directory.CreateDirectory(Path.GetDirectoryName(value.FullFilePath));
+				using (value.ResourceStream)
+				{
+					using MemoryStream memoryStream = new MemoryStream();
+					value.ResourceStream.CopyTo(memoryStream);
+					Filesystem.AssertReadOnly(value.FullFilePath);
+					File.WriteAllBytes(value.FullFilePath, memoryStream.ToArray());
+				}
+			}
+		}
+		else
+		{
+			foreach (KeyValuePair<string, ModPresetFileData> item2 in _fileDataMap.First().Value)
+			{
+				Filesystem.AssertReadOnly(item2.Value.FullFilePath);
+				File.Delete(item2.Value.FullFilePath);
+			}
+		}
+		OriginalState = NewState;
+	}
 }

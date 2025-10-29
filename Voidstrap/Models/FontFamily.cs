@@ -1,11 +1,13 @@
-﻿namespace Bloxstrap.Models
-{
-    public class FontFamily
-    {
-        [JsonPropertyName("name")]
-        public string Name { get; set; } = null!;
+using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
-        [JsonPropertyName("faces")]
-        public IEnumerable<FontFace> Faces { get; set; } = null!;
-    }
+namespace Voidstrap.Models;
+
+public class FontFamily
+{
+	[JsonPropertyName("name")]
+	public string Name { get; set; }
+
+	[JsonPropertyName("faces")]
+	public IEnumerable<FontFace> Faces { get; set; }
 }

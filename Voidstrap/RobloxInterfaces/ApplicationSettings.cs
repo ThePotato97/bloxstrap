@@ -1,135 +1,148 @@
-﻿using System.ComponentModel;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Voidstrap.Models.APIs.Roblox;
 
-namespace Bloxstrap.RobloxInterfaces
+namespace Voidstrap.RobloxInterfaces;
+
+public class ApplicationSettings
 {
-    // i am 100% sure there is a much, MUCH better way to handle this
-    // matt wrote this so this is effectively a black box to me right now
-    // i'll likely refactor this at some point
-    public class ApplicationSettings
-    {
-        private string _applicationName;
-        private string _channelName;
+	private readonly string _applicationName;
 
-        private bool _initialised = false;
-        private Dictionary<string, string>? _flags;
+	private readonly string _channelName;
 
-        private SemaphoreSlim semaphoreSlim = new SemaphoreSlim(1, 1);
+	private bool _initialised;
 
-        private ApplicationSettings(string applicationName, string channelName)
-        {
-            _applicationName = applicationName;
-            _channelName = channelName;
-        }
+	private Dictionary<string, string>? _flags;
 
-        private async Task Fetch()
-        {
-            if (_initialised)
-                return;
+	private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(1, 1);
 
-            await semaphoreSlim.WaitAsync();
-            try
-            {
-                if (_initialised)
-                    return;
+	private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, Lazy<ApplicationSettings>>> _cache = new ConcurrentDictionary<string, ConcurrentDictionary<string, Lazy<ApplicationSettings>>>();
 
-                string logIndent = $"ApplicationSettings::Fetch.{_applicationName}.{_channelName}";
-                App.Logger.WriteLine(logIndent, "Fetching fast flags");
+	public static ApplicationSettings PCDesktopClient => GetSettings("PCDesktopClient");
 
-                string path = $"/v2/settings/application/{_applicationName}";
-                if (_channelName != Deployment.DefaultChannel.ToLowerInvariant())
-                    path += $"/bucket/{_channelName}";
+	public static ApplicationSettings PCClientBootstrapper => GetSettings("PCClientBootstrapper");
 
-                HttpResponseMessage response;
+	private ApplicationSettings(string applicationName, string channelName)
+	{
+		_applicationName = applicationName;
+		_channelName = channelName;
+	}
 
-                try
-                {
-                    response = await App.HttpClient.GetAsync("https://clientsettingscdn.roblox.com" + path);
-                }
-                catch (Exception ex)
-                {
-                    App.Logger.WriteLine(logIndent, "Failed to contact clientsettingscdn! Falling back to clientsettings...");
-                    App.Logger.WriteException(logIndent, ex);
+	private async Task FetchAsync()
+	{
+		if (_initialised)
+		{
+			return;
+		}
+		await _semaphore.WaitAsync().ConfigureAwait(continueOnCapturedContext: false);
+		try
+		{
+			if (_initialised)
+			{
+				return;
+			}
+			string logIdent = "ApplicationSettings::Fetch." + _applicationName + "." + _channelName;
+			App.Logger.WriteLine(logIdent, "Fetching fast flags...");
+			string path = "/v2/settings/application/" + _applicationName;
+			if (!string.Equals(_channelName, "production", StringComparison.OrdinalIgnoreCase))
+			{
+				path = path + "/bucket/" + _channelName;
+			}
+			HttpResponseMessage response = null;
+			string[] array = new string[3] { "https://clientsettingscdn.roblox.com", "https://clientsettings.roblox.com", "https://setup.rbxcdn.com" };
+			Exception lastError = null;
+			string[] array2 = array;
+			foreach (string baseUrl in array2)
+			{
+				string text = baseUrl + path;
+				try
+				{
+					App.Logger.WriteLine(logIdent, "Trying " + text);
+					response = await App.HttpClient.GetAsync(text).ConfigureAwait(continueOnCapturedContext: false);
+					if ((response.StatusCode == HttpStatusCode.BadRequest || response.StatusCode == HttpStatusCode.NotFound) && (await response.Content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false)).Contains("bucket name is invalid", StringComparison.OrdinalIgnoreCase))
+					{
+						App.Logger.WriteLine(logIdent, "Invalid bucket '" + _channelName + "'. Falling back to default channel...");
+						path = "/v2/settings/application/" + _applicationName;
+						continue;
+					}
+					response.EnsureSuccessStatusCode();
+				}
+				catch (HttpRequestException ex)
+				{
+					lastError = ex;
+					App.Logger.WriteLine(logIdent, "Error contacting " + baseUrl + ": " + ex.Message);
+					continue;
+				}
+				break;
+			}
+			if (response == null)
+			{
+				throw new Exception("All configuration sources failed.", lastError);
+			}
+			using (response)
+			{
+				string obj = await response.Content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false);
+				if (string.IsNullOrWhiteSpace(obj))
+				{
+					throw new Exception("Empty response from configuration endpoint.");
+				}
+				ClientFlagSettings clientFlagSettings = JsonSerializer.Deserialize<ClientFlagSettings>(obj);
+				if (clientFlagSettings?.ApplicationSettings == null)
+				{
+					throw new Exception("Deserialized ApplicationSettings is null!");
+				}
+				_flags = clientFlagSettings.ApplicationSettings;
+				_initialised = true;
+				App.Logger.WriteLine(logIdent, $"Fetched {_flags.Count} fast flags successfully.");
+			}
+		}
+		finally
+		{
+			_semaphore.Release();
+		}
+	}
 
-                    response = await App.HttpClient.GetAsync("https://clientsettings.roblox.com" + path);
-                }
+	public async Task<T?> GetAsync<T>(string name)
+	{
+		await FetchAsync().ConfigureAwait(continueOnCapturedContext: false);
+		if (_flags == null || !_flags.TryGetValue(name, out string value))
+		{
+			return default(T);
+		}
+		try
+		{
+			TypeConverter converter = TypeDescriptor.GetConverter(typeof(T));
+			if (converter != null && converter.CanConvertFrom(typeof(string)))
+			{
+				return (T)converter.ConvertFromInvariantString(value);
+			}
+		}
+		catch (Exception ex)
+		{
+			App.Logger.WriteException("ApplicationSettings::GetAsync", ex);
+		}
+		return default(T);
+	}
 
-                string rawResponse = await response.Content.ReadAsStringAsync();
+	public T? Get<T>(string name)
+	{
+		return GetAsync<T>(name).ConfigureAwait(continueOnCapturedContext: false).GetAwaiter().GetResult();
+	}
 
-                response.EnsureSuccessStatusCode();
-
-                var clientSettings = JsonSerializer.Deserialize<ClientFlagSettings>(rawResponse);
-
-                if (clientSettings == null)
-                    throw new Exception("Deserialised client settings is null!");
-
-                if (clientSettings.ApplicationSettings == null)
-                    throw new Exception("Deserialised application settings is null!");
-
-                _flags = clientSettings.ApplicationSettings;
-                _initialised = true;
-            }
-            finally
-            {
-                semaphoreSlim.Release();
-            }
-        }
-
-        public async Task<T?> GetAsync<T>(string name)
-        {
-            await Fetch();
-
-            if (!_flags!.ContainsKey(name))
-                return default;
-
-            string value = _flags[name];
-
-            try
-            {
-                var converter = TypeDescriptor.GetConverter(typeof(T));
-                if (converter == null)
-                    return default;
-
-                return (T?)converter.ConvertFromString(value);
-            }
-            catch (NotSupportedException) // boohoo
-            {
-                return default;
-            }
-        }
-
-        public T? Get<T>(string name)
-        {
-            return GetAsync<T>(name).Result;
-        }
-
-        // _cache[applicationName][channelName]
-        private static Dictionary<string, Dictionary<string, ApplicationSettings>> _cache = new();
-
-        public static ApplicationSettings PCDesktopClient => GetSettings("PCDesktopClient");
-
-        public static ApplicationSettings PCClientBootstrapper => GetSettings("PCClientBootstrapper");
-
-        public static ApplicationSettings GetSettings(string applicationName, string channelName = Deployment.DefaultChannel, bool shouldCache = true)
-        {
-            channelName = channelName.ToLowerInvariant();
-
-            lock (_cache)
-            {
-                if (_cache.ContainsKey(applicationName) && _cache[applicationName].ContainsKey(channelName))
-                    return _cache[applicationName][channelName];
-
-                var flags = new ApplicationSettings(applicationName, channelName);
-
-                if (shouldCache)
-                {
-                    if (!_cache.ContainsKey(applicationName))
-                        _cache[applicationName] = new();
-
-                    _cache[applicationName][channelName] = flags;
-                }
-
-                return flags;
-            }
-        }
-    }
+	public static ApplicationSettings GetSettings(string applicationName, string channelName = "production", bool shouldCache = true)
+	{
+		channelName = channelName.ToLowerInvariant();
+		if (!shouldCache)
+		{
+			return new ApplicationSettings(applicationName, channelName);
+		}
+		return _cache.GetOrAdd(applicationName, (string _) => new ConcurrentDictionary<string, Lazy<ApplicationSettings>>()).GetOrAdd(channelName, (string _) => new Lazy<ApplicationSettings>(() => new ApplicationSettings(applicationName, channelName))).Value;
+	}
 }

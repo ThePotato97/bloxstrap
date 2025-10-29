@@ -1,134 +1,119 @@
-﻿using Bloxstrap.UI.ViewModels;
+using System.Linq;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Markup;
-using System.Windows;
+using System.Windows.Media;
+using Markdig;
+using Markdig.Extensions.EmphasisExtras;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
-using Markdig;
-using System.Windows.Media;
+using Voidstrap.UI.ViewModels;
 
-namespace Bloxstrap.UI.Elements.Controls
+namespace Voidstrap.UI.Elements.Controls;
+
+[ContentProperty("MarkdownText")]
+[Localizability(LocalizationCategory.Text)]
+internal class MarkdownTextBlock : TextBlock
 {
-    /// <summary>
-    /// TextBlock with markdown support.
-    /// </summary>
-    [ContentProperty("MarkdownText")]
-    [Localizability(LocalizationCategory.Text)]
-    class MarkdownTextBlock : TextBlock
-    {
-        private static readonly MarkdownPipeline _markdownPipeline = new MarkdownPipelineBuilder()
-                .UseEmphasisExtras(Markdig.Extensions.EmphasisExtras.EmphasisExtraOptions.Marked) // enable '==' support
-                .UseSoftlineBreakAsHardlineBreak()
-                .Build();
+	private static readonly MarkdownPipeline _markdownPipeline = new MarkdownPipelineBuilder().UseEmphasisExtras(EmphasisExtraOptions.Marked).UseSoftlineBreakAsHardlineBreak().Build();
 
-        public static readonly DependencyProperty MarkdownTextProperty = 
-            DependencyProperty.Register(nameof(MarkdownText), typeof(string), typeof(MarkdownTextBlock),
-                new FrameworkPropertyMetadata(string.Empty, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnTextMarkdownChanged));
+	public static readonly DependencyProperty MarkdownTextProperty = DependencyProperty.Register("MarkdownText", typeof(string), typeof(MarkdownTextBlock), new FrameworkPropertyMetadata(string.Empty, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnTextMarkdownChanged));
 
-        [Localizability(LocalizationCategory.Text)]
-        public string MarkdownText
-        {
-            get => (string)GetValue(MarkdownTextProperty);
-            set => SetValue(MarkdownTextProperty, value);
-        }
+	[Localizability(LocalizationCategory.Text)]
+	public string MarkdownText
+	{
+		get
+		{
+			return (string)GetValue(MarkdownTextProperty);
+		}
+		set
+		{
+			SetValue(MarkdownTextProperty, value);
+		}
+	}
 
-        private static System.Windows.Documents.Inline? GetWpfInlineFromMarkdownInline(Markdig.Syntax.Inlines.Inline? inline)
-        {
-            if (inline is LiteralInline literalInline)
-            {
-                return new Run(literalInline.ToString());
-            }
-            else if (inline is EmphasisInline emphasisInline)
-            {
-                switch (emphasisInline.DelimiterChar)
-                {
-                    case '*':
-                    case '_':
-                        {
-                            if (emphasisInline.DelimiterCount == 1) // 1 = italic
-                            {
-                                var childInline = new Italic(GetWpfInlineFromMarkdownInline(emphasisInline.FirstChild));
-                                return childInline;
-                            }
-                            else // 2 = bold
-                            {
-                                var childInline = new Bold(GetWpfInlineFromMarkdownInline(emphasisInline.FirstChild));
-                                return childInline;
-                            }
-                        }
+	private static System.Windows.Documents.Inline? GetWpfInlineFromMarkdownInline(Markdig.Syntax.Inlines.Inline? inline)
+	{
+		if (inline is LiteralInline literalInline)
+		{
+			return new Run(literalInline.ToString());
+		}
+		if (inline is EmphasisInline { DelimiterChar: var delimiterChar } emphasisInline)
+		{
+			switch (delimiterChar)
+			{
+			case '*':
+			case '_':
+				if (emphasisInline.DelimiterCount == 1)
+				{
+					return new Italic(GetWpfInlineFromMarkdownInline(emphasisInline.FirstChild));
+				}
+				return new Bold(GetWpfInlineFromMarkdownInline(emphasisInline.FirstChild));
+			case '=':
+				return new Span(GetWpfInlineFromMarkdownInline(emphasisInline.FirstChild))
+				{
+					Background = new SolidColorBrush(Color.FromArgb(50, byte.MaxValue, byte.MaxValue, byte.MaxValue))
+				};
+			}
+		}
+		else
+		{
+			if (inline is LinkInline linkInline)
+			{
+				string url = linkInline.Url;
+				Markdig.Syntax.Inlines.Inline firstChild = linkInline.FirstChild;
+				if (string.IsNullOrEmpty(url))
+				{
+					return GetWpfInlineFromMarkdownInline(firstChild);
+				}
+				return new Hyperlink(GetWpfInlineFromMarkdownInline(firstChild))
+				{
+					Command = GlobalViewModel.OpenWebpageCommand,
+					CommandParameter = url
+				};
+			}
+			if (inline is LineBreakInline)
+			{
+				return new LineBreak();
+			}
+		}
+		return null;
+	}
 
-                    case '=': // marked
-                        {
-                            var childInline = new Span(GetWpfInlineFromMarkdownInline(emphasisInline.FirstChild));
-                            childInline.Background = new SolidColorBrush(Color.FromArgb(50, 255, 255, 255)); // TODO: better colour?
-                            return childInline;
-                        }
-                }
+	private void AddMarkdownInline(Markdig.Syntax.Inlines.Inline? inline)
+	{
+		System.Windows.Documents.Inline wpfInlineFromMarkdownInline = GetWpfInlineFromMarkdownInline(inline);
+		if (wpfInlineFromMarkdownInline != null)
+		{
+			base.Inlines.Add(wpfInlineFromMarkdownInline);
+		}
+	}
 
-            }
-            else if (inline is LinkInline linkInline)
-            {
-                string? url = linkInline.Url;
-                var textInline = linkInline.FirstChild;
-
-                if (string.IsNullOrEmpty(url))
-                    return GetWpfInlineFromMarkdownInline(textInline);
-
-                var childInline = GetWpfInlineFromMarkdownInline(textInline);
-
-                return new Hyperlink(childInline)
-                {
-                    Command = GlobalViewModel.OpenWebpageCommand,
-                    CommandParameter = url
-                };
-            }
-            else if (inline is LineBreakInline)
-            {
-                return new LineBreak();
-            }
-
-            return null;
-        }
-
-        private void AddMarkdownInline(Markdig.Syntax.Inlines.Inline? inline)
-        {
-            var wpfInline = GetWpfInlineFromMarkdownInline(inline);
-
-            if (wpfInline is not null)
-                Inlines.Add(wpfInline);
-        }
-
-        private static void OnTextMarkdownChanged(DependencyObject dependencyObject, DependencyPropertyChangedEventArgs dependencyPropertyChangedEventArgs)
-        {
-            if (dependencyObject is not MarkdownTextBlock markdownTextBlock)
-                return;
-
-            if (dependencyPropertyChangedEventArgs.NewValue is not string rawDocument)
-                return;
-
-            var document = Markdown.Parse(rawDocument, _markdownPipeline);
-
-            markdownTextBlock.Inlines.Clear();
-
-            var lastBlock = document.Last();
-
-            // matt was evidently very tired on the night he was first writing this
-            // https://github.com/bloxstraplabs/bloxstrap/blob/289b9dec77cf35b2cc6504019bc9c7701626be1f/Bloxstrap/UI/Elements/Controls/MarkdownTextBlock.cs#L111
-            foreach (var block in document)
-            {
-                if (block is not ParagraphBlock paragraphBlock || paragraphBlock.Inline is null)
-                    continue;
-
-                foreach (var inline in paragraphBlock.Inline)
-                    markdownTextBlock.AddMarkdownInline(inline);
-
-                if (block != lastBlock)
-                {
-                    markdownTextBlock.AddMarkdownInline(new LineBreakInline());
-                    markdownTextBlock.AddMarkdownInline(new LineBreakInline());
-                }
-            }
-        }
-    }
+	private static void OnTextMarkdownChanged(DependencyObject dependencyObject, DependencyPropertyChangedEventArgs dependencyPropertyChangedEventArgs)
+	{
+		if (!(dependencyObject is MarkdownTextBlock markdownTextBlock) || !(dependencyPropertyChangedEventArgs.NewValue is string markdown))
+		{
+			return;
+		}
+		MarkdownDocument markdownDocument = Markdown.Parse(markdown, _markdownPipeline);
+		markdownTextBlock.Inlines.Clear();
+		Markdig.Syntax.Block block = markdownDocument.Last();
+		foreach (Markdig.Syntax.Block item in markdownDocument)
+		{
+			if (!(item is ParagraphBlock { Inline: not null } paragraphBlock))
+			{
+				continue;
+			}
+			foreach (Markdig.Syntax.Inlines.Inline item2 in paragraphBlock.Inline)
+			{
+				markdownTextBlock.AddMarkdownInline(item2);
+			}
+			if (item != block)
+			{
+				markdownTextBlock.AddMarkdownInline(new LineBreakInline());
+				markdownTextBlock.AddMarkdownInline(new LineBreakInline());
+			}
+		}
+	}
 }

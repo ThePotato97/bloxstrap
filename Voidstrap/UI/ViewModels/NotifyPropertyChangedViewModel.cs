@@ -1,10 +1,22 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Windows.Input;
+using CommunityToolkit.Mvvm.Input;
 
-namespace Bloxstrap.UI.ViewModels
+namespace Voidstrap.UI.ViewModels;
+
+public class NotifyPropertyChangedViewModel : INotifyPropertyChanged
 {
-    public class NotifyPropertyChangedViewModel : INotifyPropertyChanged
-    {
-        public event PropertyChangedEventHandler? PropertyChanged;
-        public void OnPropertyChanged(string propertyName) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-    }
+	public ICommand OpenModsFolderCommand => new RelayCommand(delegate
+	{
+		Process.Start("explorer.exe", Paths.Mods);
+	});
+
+	public event PropertyChangedEventHandler? PropertyChanged;
+
+	public void OnPropertyChanged([CallerMemberName] string propertyName = null)
+	{
+		this.PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+	}
 }

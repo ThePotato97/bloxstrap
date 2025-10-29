@@ -1,140 +1,180 @@
-﻿using System.Windows.Forms;
+using System;
+using System.ComponentModel;
+using System.Drawing;
+using System.Windows.Forms;
+using Voidstrap.Extensions;
+using Voidstrap.UI.Elements.Bootstrapper.Base;
 
-using Bloxstrap.UI.Elements.Bootstrapper.Base;
+namespace Voidstrap.UI.Elements.Bootstrapper;
 
-namespace Bloxstrap.UI.Elements.Bootstrapper
+public class VistaDialog : WinFormsDialogBase
 {
-    // https://youtu.be/h0_AL95Sc3o?t=48
+	private TaskDialogPage _dialogPage;
 
-    // a bit hacky, but this is actually a hidden form
-    // since taskdialog is part of winforms, it can't really be properly used without a form
-    // for example, cross-threaded calls to ui controls can't really be done outside of a form
+	private IContainer components;
 
-    public partial class VistaDialog : WinFormsDialogBase
-    {
-        private TaskDialogPage _dialogPage;
+	protected sealed override string _message
+	{
+		get
+		{
+			return _dialogPage.Heading ?? "";
+		}
+		set
+		{
+			_dialogPage.Heading = value;
+		}
+	}
 
-        protected sealed override string _message
-        {
-            get => _dialogPage.Heading ?? "";
-            set => _dialogPage.Heading = value;
-        }
+	protected sealed override ProgressBarStyle _progressStyle
+	{
+		get
+		{
+			return base._progressStyle;
+		}
+		set
+		{
+			if (_dialogPage.ProgressBar != null)
+			{
+				TaskDialogProgressBar progressBar = _dialogPage.ProgressBar;
+				progressBar.State = value switch
+				{
+					ProgressBarStyle.Continuous => TaskDialogProgressBarState.Normal, 
+					ProgressBarStyle.Blocks => TaskDialogProgressBarState.Normal, 
+					ProgressBarStyle.Marquee => TaskDialogProgressBarState.Marquee, 
+					_ => _dialogPage.ProgressBar.State, 
+				};
+			}
+		}
+	}
 
-        protected sealed override ProgressBarStyle _progressStyle
-        {
-            set
-            {
-                if (_dialogPage.ProgressBar is null)
-                    return;
+	protected sealed override int _progressMaximum
+	{
+		get
+		{
+			return _dialogPage.ProgressBar?.Maximum ?? 0;
+		}
+		set
+		{
+			if (_dialogPage.ProgressBar != null)
+			{
+				_dialogPage.ProgressBar.Maximum = value;
+			}
+		}
+	}
 
-                _dialogPage.ProgressBar.State = value switch
-                {
-                    ProgressBarStyle.Continuous => TaskDialogProgressBarState.Normal,
-                    ProgressBarStyle.Blocks => TaskDialogProgressBarState.Normal,
-                    ProgressBarStyle.Marquee => TaskDialogProgressBarState.Marquee,
-                    _ => _dialogPage.ProgressBar.State
-                };
-            }
-        }
+	protected sealed override int _progressValue
+	{
+		get
+		{
+			return _dialogPage.ProgressBar?.Value ?? 0;
+		}
+		set
+		{
+			if (_dialogPage.ProgressBar != null)
+			{
+				_dialogPage.ProgressBar.Value = value;
+			}
+		}
+	}
 
-        protected sealed override int _progressMaximum
-        {
-            get => _dialogPage.ProgressBar?.Maximum ?? 0;
-            set
-            {
-                if (_dialogPage.ProgressBar is null)
-                    return;
+	protected sealed override bool _cancelEnabled
+	{
+		get
+		{
+			return _dialogPage.Buttons[0].Enabled;
+		}
+		set
+		{
+			_dialogPage.Buttons[0].Enabled = value;
+		}
+	}
 
-                _dialogPage.ProgressBar.Maximum = value;
-            }
-        }
+	public VistaDialog()
+	{
+		InitializeComponent();
+		_dialogPage = new TaskDialogPage
+		{
+			Icon = new TaskDialogIcon(App.Settings.Prop.BootstrapperIcon.GetIcon()),
+			Caption = App.Settings.Prop.BootstrapperTitle,
+			RightToLeftLayout = Locale.RightToLeft,
+			Buttons = { TaskDialogButton.Cancel },
+			ProgressBar = new TaskDialogProgressBar
+			{
+				State = TaskDialogProgressBarState.Marquee
+			}
+		};
+		_message = "Please wait...";
+		_cancelEnabled = false;
+		_dialogPage.Buttons[0].Click += base.ButtonCancel_Click;
+		SetupDialog();
+	}
 
-        protected sealed override int _progressValue
-        {
-            get => _dialogPage.ProgressBar?.Value ?? 0;
-            set
-            {
-                if (_dialogPage.ProgressBar is null)
-                    return;
+	public override void ShowSuccess(string message, Action? callback)
+	{
+		if (base.InvokeRequired)
+		{
+			Invoke(new Action<string, Action>(ShowSuccess), message, callback);
+			return;
+		}
+		TaskDialogPage taskDialogPage = new TaskDialogPage
+		{
+			Icon = TaskDialogIcon.ShieldSuccessGreenBar,
+			Caption = App.Settings.Prop.BootstrapperTitle,
+			Heading = message,
+			Buttons = { TaskDialogButton.OK }
+		};
+		taskDialogPage.Buttons[0].Click += delegate
+		{
+			if (callback != null)
+			{
+				callback();
+			}
+			App.Terminate();
+		};
+		_dialogPage.Navigate(taskDialogPage);
+		_dialogPage = taskDialogPage;
+	}
 
-                _dialogPage.ProgressBar.Value = value;
-            }
-        }
+	public override void CloseBootstrapper()
+	{
+		if (base.InvokeRequired)
+		{
+			Invoke(CloseBootstrapper);
+			return;
+		}
+		_dialogPage.BoundDialog?.Close();
+		base.CloseBootstrapper();
+	}
 
-        protected sealed override bool _cancelEnabled
-        {
-            get => _dialogPage.Buttons[0].Enabled;
-            set => _dialogPage.Buttons[0].Enabled = value;
-        }
+	private void VistaDialog_Load(object sender, EventArgs e)
+	{
+		TaskDialog.ShowDialog(_dialogPage);
+	}
 
-        public VistaDialog()
-        {
-            InitializeComponent();
+	protected override void Dispose(bool disposing)
+	{
+		if (disposing && components != null)
+		{
+			components.Dispose();
+			components = null;
+		}
+		base.Dispose(disposing);
+	}
 
-            _dialogPage = new TaskDialogPage()
-            {
-                Icon = new TaskDialogIcon(App.Settings.Prop.BootstrapperIcon.GetIcon()),
-                Caption = App.Settings.Prop.BootstrapperTitle,
-                RightToLeftLayout = Locale.RightToLeft,
-
-                Buttons = { TaskDialogButton.Cancel },
-                ProgressBar = new TaskDialogProgressBar()
-                {
-                    State = TaskDialogProgressBarState.Marquee
-                }
-            };
-
-            _message = "Please wait...";
-            _cancelEnabled = false;
-
-            _dialogPage.Buttons[0].Click += ButtonCancel_Click;
-
-            SetupDialog();
-        }
-
-        public override void ShowSuccess(string message, Action? callback)
-        {
-            if (this.InvokeRequired)
-            {
-                this.Invoke(ShowSuccess, message, callback);
-            }
-            else
-            {
-                TaskDialogPage successDialog = new()
-                {
-                    Icon = TaskDialogIcon.ShieldSuccessGreenBar,
-                    Caption = App.Settings.Prop.BootstrapperTitle,
-                    Heading = message,
-                    Buttons = { TaskDialogButton.OK }
-                };
-
-                successDialog.Buttons[0].Click += (_, _) =>
-                {
-                    if (callback is not null)
-                        callback();
-
-                    App.Terminate();
-                };
-
-                _dialogPage.Navigate(successDialog);
-                _dialogPage = successDialog;
-            }
-        }
-
-        public override void CloseBootstrapper()
-        {
-            if (this.InvokeRequired)
-            {
-                this.Invoke(CloseBootstrapper);
-            }
-            else
-            {
-                _dialogPage.BoundDialog?.Close();
-                base.CloseBootstrapper();
-            }
-        }
-
-
-        private void VistaDialog_Load(object sender, EventArgs e) => TaskDialog.ShowDialog(_dialogPage);
-    }
+	private void InitializeComponent()
+	{
+		base.SuspendLayout();
+		base.AutoScaleDimensions = new System.Drawing.SizeF(7f, 15f);
+		base.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
+		base.ClientSize = new System.Drawing.Size(0, 0);
+		base.FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
+		base.Name = "VistaDialog";
+		base.Opacity = 0.0;
+		base.ShowInTaskbar = false;
+		this.Text = "VistaDialog";
+		base.WindowState = System.Windows.Forms.FormWindowState.Minimized;
+		base.Load += new System.EventHandler(VistaDialog_Load);
+		base.FormClosing += new System.Windows.Forms.FormClosingEventHandler(base.Dialog_FormClosing);
+		base.ResumeLayout(false);
+	}
 }

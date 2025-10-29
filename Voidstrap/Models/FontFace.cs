@@ -1,17 +1,18 @@
-﻿namespace Bloxstrap.Models
+using System.Text.Json.Serialization;
+
+namespace Voidstrap.Models;
+
+public class FontFace
 {
-    public class FontFace
-    {
-        [JsonPropertyName("name")]
-        public string Name { get; set; } = null!;
+	[JsonPropertyName("name")]
+	public string Name { get; set; }
 
-        [JsonPropertyName("weight")]
-        public int Weight { get; set; }
+	[JsonPropertyName("weight")]
+	public int Weight { get; set; }
 
-        [JsonPropertyName("style")]
-        public string Style { get; set; } = null!;
+	[JsonPropertyName("style")]
+	public string Style { get; set; }
 
-        [JsonPropertyName("assetId")]
-        public string AssetId { get; set; } = null!;
-    }
+	[JsonPropertyName("assetId")]
+	public string AssetId { get; set; }
 }
